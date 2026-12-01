@@ -4,6 +4,36 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-11-29
+
+### Added
+
+- `gauntlet.Session.PasswordProvenAt`, zero unless the password was
+  verified for the session's sign-in, and
+  `gauntlet.SessionStore.CreateProven` to issue a session with it (#146).
+- The problem class `password-required` (`401`): a first-factor enrolment
+  call with no password outside the window. It is not counted on the
+  password re-check budget; a wrong password that is sent is still
+  `invalid-credentials` and counted (#146).
+- `passwordFresh` on `GET /api/auth/session`, sent only while
+  `mustEnrolSecondFactor` is true: whether those two calls would start
+  without the password now (#146).
+
+### Changed
+
+- First-factor enrolment continues the sign-in (#146, ADR-0019). Within
+  five minutes of the password being verified, an account with no second
+  factor and nothing on hold may start an authenticator app
+  (`POST /api/auth/totp/enrol`) or a passkey
+  (`POST /api/auth/passkeys/register/begin`) without typing the password
+  again. The window is `gate.FirstFactorPasswordWindow`, fixed, with no
+  setting. Only a password sign-in, first-run registration and a password
+  change start it; a sign-in held for an emailed or escape code carries
+  the time of its password step. Single sign-on, a passkey or
+  second-factor sign-in and a password re-check never do, and rotating or
+  resuming a session keeps the time it had. Adding a factor beside a live
+  one, the admin passkey door and every other re-check still ask.
+
 ## [0.4.7] - 2026-11-25
 
 ### Added

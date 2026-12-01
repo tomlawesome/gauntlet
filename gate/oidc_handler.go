@@ -260,9 +260,9 @@ func (g *Gate) completeOIDCLink(w http.ResponseWriter, r *http.Request, fs oidc.
 	// the only record of the link's, and an older build saving the
 	// document while this one runs would drop it (#28). A fresh session
 	// is issued so the person stays signed in on this browser.
-	method := g.sessionMethod(r, caller.ID, now)
+	from := g.rotatedFrom(r, caller.ID, now)
 	g.deps.Sessions.RevokeAllForUser(caller.ID)
-	g.issueSession(w, r, caller.ID, method, now)
+	g.issueSession(w, r, caller.ID, from.Client.Method, from.PasswordProvenAt, now)
 	http.Redirect(w, r, "/?ssoLinked=1", http.StatusFound)
 }
 
@@ -435,7 +435,8 @@ func (g *Gate) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		g.redirectWithSSOError(w, r, "login_failed")
 		return
 	}
-	notice := g.completeSignIn(w, r, user, loginReservation{}, gauntlet.SignInMethodSSO, place, verdict, now)
+	// SSO never stamps the password (#146).
+	notice := g.completeSignIn(w, r, user, loginReservation{}, gauntlet.SignInMethodSSO, time.Time{}, place, verdict, now)
 	http.Redirect(w, r, "/", http.StatusFound)
 	g.notify(r.Context(), notice)
 }

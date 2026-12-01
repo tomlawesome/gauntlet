@@ -112,7 +112,8 @@ func (g *Gate) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	g.issueSession(w, r, user.ID, gauntlet.SignInMethodPassword, now)
+	// The password was set by this request: proven now (#146).
+	g.issueSession(w, r, user.ID, gauntlet.SignInMethodPassword, now, now)
 	g.audit(r, user.Username, "user.register", user.Username, "role="+string(user.Role))
 	writeJSON(w, http.StatusCreated, map[string]any{"username": user.Username, "role": user.Role})
 }

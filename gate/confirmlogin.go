@@ -53,6 +53,11 @@ type confirmLoginState struct {
 	Signals  gauntlet.SignInSignals
 	// Method is how the credentials were presented.
 	Method gauntlet.SignInMethod
+	// PasswordAt is when the password was verified for this sign-in,
+	// zero unless Method is the password (passwordProvedAt): the
+	// session the ticket completes is stamped with it (#146), not with
+	// the time the code or passkey arrives.
+	PasswordAt time.Time
 	// Prove marks a ticket that is held for a passkey assertion for the
 	// account (#65, login/prove) rather than a code: it carries no
 	// CodeHash, and login/confirm refuses it as login/prove refuses one
@@ -200,6 +205,7 @@ func (g *Gate) startConfirm(w http.ResponseWriter, r *http.Request, user *gauntl
 	ticket, err := confirmLoginCodec.seal(confirmLoginState{
 		UserID: user.ID, IssuedAt: now, ID: id,
 		CodeHash: confirmCodeHash(digits), Signals: signals, Method: method,
+		PasswordAt: passwordProvedAt(method, now),
 	})
 	if err != nil {
 		g.logError(err.Error())
@@ -300,7 +306,7 @@ func (g *Gate) completeHeldSignIn(w http.ResponseWriter, r *http.Request, user *
 	g.completeLogin(res, now)
 	g.clearConfirmLoginCookie(w)
 	place := g.placeOf(r, res.address)
-	_, signals := g.issueSignInSession(w, r, user.ID, place, st.Signals, st.Method, false, now)
+	_, signals := g.issueSignInSession(w, r, user.ID, place, st.Signals, st.Method, st.PasswordAt, false, now)
 	ev := loginEvent(user, "", gauntlet.SignInSuccess, st.Method)
 	ev.Client.Unusual, ev.Confirmed = signals, true
 	// The note names what was judged -- the ticket's signals -- and how

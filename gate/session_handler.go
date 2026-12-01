@@ -36,6 +36,13 @@ type sessionResponse struct {
 	// since Protect's enrol routes answer 403 until the password is
 	// changed (protect.go's !user.MustChangePassword guard).
 	MustEnrolSecondFactor bool `json:"mustEnrolSecondFactor"`
+	// PasswordFresh (#146) is sent, true or false, only while
+	// MustEnrolSecondFactor is true: true when POST /api/auth/totp/enrol
+	// and POST /api/auth/passkeys/register/begin would start without the
+	// password now (firstFactorPasswordFresh), so a frontend may skip its
+	// password stage. It is a hint for one moment; a call that finds the
+	// window closed answers password-required.
+	PasswordFresh *bool `json:"passwordFresh,omitempty"`
 	// MustEnrolPasskey is true exactly when Protect holds this account at
 	// the admin passkey door (#82): the rule is on, the account is an
 	// admin with a local password and no forced password change
@@ -117,14 +124,17 @@ func (g *Gate) handleSession(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// sessionUser already validated the cookie once; re-reading it
-		// here just for IssuedAt rather than widening sessionUser's own
-		// signature for a field only this handler needs. Peek, not
-		// Validate: the read above has already slid the session once
-		// (#104).
-		if cookie, err := r.Cookie(g.sessionCookieName()); err == nil {
-			if sess, ok := g.deps.Sessions.Peek(cookie.Value, now); ok {
-				resp.SignedInSince = sess.IssuedAt.Format(time.RFC3339)
-			}
+		// here just for IssuedAt and PasswordProvenAt rather than
+		// widening sessionUser's own signature for fields only this
+		// handler needs. Peek, not Validate: the read above has already
+		// slid the session once (#104).
+		sess, live := g.cookieSession(r, user.ID, now)
+		if live {
+			resp.SignedInSince = sess.IssuedAt.Format(time.RFC3339)
+		}
+		if resp.MustEnrolSecondFactor {
+			fresh := live && firstFactorPasswordFresh(user, sess, now)
+			resp.PasswordFresh = &fresh
 		}
 	}
 	if !resp.Authenticated {

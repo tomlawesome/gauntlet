@@ -69,4 +69,5 @@ routes use shape 1 and have nowhere to store an `auth_time`.
 - The body carries the password: applications must not log request
   bodies or headers on step-up routes.
 - A stored-proof window, if ever wanted, is a new issue and a new ADR,
-  not a parameter on `StepUp`.
+  not a parameter on `StepUp`. ADR-0019 (#146) is one, for the forced
+  first-factor enrolment door only; it does not touch `StepUp`.

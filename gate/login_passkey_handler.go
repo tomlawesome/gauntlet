@@ -477,7 +477,7 @@ func (g *Gate) handleLoginPasskey(w http.ResponseWriter, r *http.Request) {
 	g.completeLogin(res, now)
 	// The session this browser already held for the account ends here,
 	// as for every sign-in (ASVS 7.2.4; see revokeReplacedSession).
-	notice := g.completeSignIn(w, r, user, res, gauntlet.SignInMethodPasskeyAlone, place, verdict, now)
+	notice := g.completeSignIn(w, r, user, res, gauntlet.SignInMethodPasskeyAlone, time.Time{}, place, verdict, now)
 	writeJSON(w, http.StatusOK, map[string]any{"username": user.Username, "role": user.Role})
 	g.notify(r.Context(), notice)
 }

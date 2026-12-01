@@ -192,6 +192,30 @@ Short route names such as `login/factor` are under `/api/auth/`.
   belong to another application on the same hostname, whose passkey
   must not be hidden.
 
+## password-required
+
+- **Status:** 401. **Title:** Password required.
+- The request started an account's first second factor with no
+  password (absent or empty), and the window that lets it skip the
+  password does not apply (#146, ADR-0019). Carries
+  `WWW-Authenticate: Bearer realm="gate"`, as every 401 here does.
+- Returned by `POST /api/auth/totp/enrol` and
+  `POST /api/auth/passkeys/register/begin`, with `detail` "enter your
+  password to continue". The password may be left out only when all of
+  these hold:
+  - the account has no live second factor and nothing on hold;
+  - the session's sign-in verified the password less than five minutes
+    ago (`gate.FirstFactorPasswordWindow`): a password sign-in, first-run
+    registration, a password change, or a sign-in held for an emailed or
+    escape code whose password step was that recent.
+
+  `GET /api/auth/session`'s `passwordFresh` says when they hold.
+- Nothing was checked, so it is not counted on the password re-check
+  budget, and it is not `invalid-credentials`. A password that is sent is
+  always checked: a wrong one is `invalid-credentials` and counted.
+- A frontend shows its password stage and sends the call again with the
+  password.
+
 ## sign-in-required
 
 - **Status:** 401. **Title:** Sign-in required.

@@ -146,20 +146,25 @@ func (g *Gate) revokeReplacedSession(r *http.Request, userID string, now time.Ti
 //
 // A route that rotates the session the caller already holds after
 // asking for a credential -- a password change, a factor confirmed --
-// passes what sessionMethod read before it ended the old one: the new
+// passes what rotatedFrom read before it ended the old one: the new
 // session continues the same sign-in, as its client does, and the list
 // of sessions keeps saying how it was made.
-func (g *Gate) issueSession(w http.ResponseWriter, r *http.Request, userID string, method gauntlet.SignInMethod, now time.Time) {
-	g.issueSignInSession(w, r, userID, g.placeOf(r, ""), 0, method, false, now)
+//
+// passwordProvenAt is the new session's PasswordProvenAt (#146): the old
+// session's on a rotation, which never sets a new one, and now only
+// where this request verified the password itself (first-run
+// registration, a password change).
+func (g *Gate) issueSession(w http.ResponseWriter, r *http.Request, userID string, method gauntlet.SignInMethod, passwordProvenAt, now time.Time) {
+	g.issueSignInSession(w, r, userID, g.placeOf(r, ""), 0, method, passwordProvenAt, false, now)
 }
 
-// sessionMethod is the method of the live session r's cookie names, when
-// it belongs to userID: read by the routes that end every session of the
-// account and then issue one for the caller, before they end it. Empty
-// when there is none.
-func (g *Gate) sessionMethod(r *http.Request, userID string, now time.Time) gauntlet.SignInMethod {
+// rotatedFrom is the live session r's cookie names, when it belongs to
+// userID, or the zero Session: read by the routes that end every session
+// of the account and then issue one for the caller, before they end it,
+// for the method and PasswordProvenAt the new session keeps.
+func (g *Gate) rotatedFrom(r *http.Request, userID string, now time.Time) gauntlet.Session {
 	sess, _ := g.callerSession(r, userID, now)
-	return sess.Client.Method
+	return sess
 }
 
 // callerSession is the live session r's cookie names, when it belongs to
@@ -181,7 +186,7 @@ func (g *Gate) callerSession(r *http.Request, userID string, now time.Time) (gau
 // asks at most for the password again. The new session continues old, the caller's session read
 // before every session of the account was ended
 // (gauntlet.SessionStore.CreateContinuing): it keeps old's IssuedAt,
-// signals and method, and its cookie lasts only to old's ceiling
+// PasswordProvenAt, signals and method, and its cookie lasts only to old's ceiling
 // (setResumedSessionCookie). Issued as a new sign-in, it would restart
 // the lifetime ceiling, and a stolen cookie used on that route once an
 // hour would never expire. The browser is remembered as issueSession
@@ -201,15 +206,16 @@ func (g *Gate) issueContinuedSession(w http.ResponseWriter, r *http.Request, old
 // flagged and the session carries no signals. remembered is true when
 // the caller has remembered them already, as a sign-in let through by
 // an allowance has (spendAllowance, #101): they are not remembered
-// twice. It returns the session and the signals it carries.
-func (g *Gate) issueSignInSession(w http.ResponseWriter, r *http.Request, userID string, place signInPlace, signals gauntlet.SignInSignals, method gauntlet.SignInMethod, remembered bool, now time.Time) (gauntlet.Session, gauntlet.SignInSignals) {
+// twice. passwordProvenAt is the session's PasswordProvenAt (#146), zero
+// for none. It returns the session and the signals it carries.
+func (g *Gate) issueSignInSession(w http.ResponseWriter, r *http.Request, userID string, place signInPlace, signals gauntlet.SignInSignals, method gauntlet.SignInMethod, passwordProvenAt time.Time, remembered bool, now time.Time) (gauntlet.Session, gauntlet.SignInSignals) {
 	g.revokeReplacedSession(r, userID, now)
 	if !remembered && !g.rememberSignIn(w, r, userID, place, now) {
 		signals = 0
 	}
 	client := place.client
 	client.Unusual, client.Method = signals, method
-	sess := g.deps.Sessions.CreateFrom(userID, client, now)
+	sess := g.deps.Sessions.CreateProven(userID, client, passwordProvenAt, now)
 	g.setSessionCookie(w, sess.ID)
 	return sess, signals
 }

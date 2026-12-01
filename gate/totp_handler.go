@@ -70,10 +70,12 @@ func (g *Gate) handleTOTPEnrol(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Password-gated (recheckPassword): planting a factor the account's
-	// owner never sees locks them out at their next login.
+	// Password-gated (recheckEnrolPassword): planting a factor the
+	// account's owner never sees locks them out at their next login. The
+	// password may be left out within FirstFactorPasswordWindow of the
+	// sign-in that checked it, for the account's first factor only (#146).
 	now := g.now()
-	if _, ok := g.recheckPassword(w, r, user, req.Password, "incorrect password", now); !ok {
+	if _, ok := g.recheckEnrolPassword(w, r, user, req.Password, now); !ok {
 		return
 	}
 
@@ -264,9 +266,9 @@ func (g *Gate) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The factor is committed from here on, so every other session ends.
-	method := g.sessionMethod(r, user.ID, now)
+	from := g.rotatedFrom(r, user.ID, now)
 	g.deps.Sessions.RevokeAllForUser(user.ID)
-	g.issueSession(w, r, user.ID, method, now)
+	g.issueSession(w, r, user.ID, from.Client.Method, from.PasswordProvenAt, now)
 
 	g.audit(r, user.Username, "account.totp_enabled", user.Username, "authenticator app confirmed; existing recovery codes unchanged")
 

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +41,22 @@ func totpFixture(t *testing.T) (*Gate, *httptest.Server, *http.Client) {
 	_ = postJSON(t, admin, ts.URL+"/api/auth/users",
 		createUserRequest{Username: totpBobUsername, Password: totpBobPassword, Role: "user"}).Body.Close()
 	return g, ts, admin
+}
+
+// unstampedClient is a client holding a live session for userID made
+// through SessionStore.Create, which carries no password proof
+// (PasswordProvenAt zero, #146): the first-factor enrolment window never
+// lets it skip the password.
+func unstampedClient(t *testing.T, g *Gate, ts *httptest.Server, userID string) *http.Client {
+	t.Helper()
+	sess := g.deps.Sessions.Create(userID, g.now())
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := mustCookieJar(t)
+	jar.SetCookies(u, []*http.Cookie{{Name: testCookieName, Value: sess.ID, Path: "/"}})
+	return &http.Client{Jar: jar}
 }
 
 func totpBobID(t *testing.T, g *Gate) string {
@@ -270,9 +287,14 @@ func TestTOTPEnrolConflictWhenAlreadyActive(t *testing.T) {
 // position a stolen cookie puts an attacker in, and a factor planted from
 // it locks the real owner out at their next login. The password is the
 // one thing the cookie does not carry.
+//
+// The session here carries no password proof (#146): a fresh password
+// sign-in may start its first factor unasked for a few minutes
+// (FirstFactorPasswordWindow), which enrol_password_window_test.go
+// covers; outside that window a missing password is still refused.
 func TestTOTPEnrolRequiresPassword(t *testing.T) {
 	g, ts, _ := totpFixture(t)
-	bob := loggedInClient(t, ts, totpBobUsername, totpBobPassword)
+	bob := unstampedClient(t, g, ts, totpBobID(t, g))
 
 	for name, body := range map[string]any{
 		"wrong password": totpEnrolRequest{Password: "not-bobs-password"},

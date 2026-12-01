@@ -122,7 +122,7 @@ func (g *Gate) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Every session issued before now is dead by SessionCutoff, but
 	// that is only enforced on the next request each one makes -- dropped
 	// here so they are gone immediately.
-	method := g.sessionMethod(r, user.ID, now)
+	method := g.rotatedFrom(r, user.ID, now).Client.Method
 	g.deps.Sessions.RevokeAllForUser(user.ID)
 
 	detail := "sessions ended: all"
@@ -131,7 +131,11 @@ func (g *Gate) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	g.audit(r, user.Username, "account.password_changed", user.Username, detail)
 
-	g.issueSession(w, r, user.ID, method, now)
+	// The new password was set by this request, so it is proven now
+	// (#146) -- also after an admin reset or an SSO admin's first
+	// password, where no current one was asked for: the caller typed the
+	// password the account now has.
+	g.issueSession(w, r, user.ID, method, now, now)
 	writeJSON(w, http.StatusOK, map[string]any{"changed": true, "otherSessionsEnded": true})
 }
 

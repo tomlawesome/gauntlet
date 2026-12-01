@@ -192,7 +192,7 @@ type problemClass struct {
 // "type" member.
 const problemTypeBase = "https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#"
 
-// The nineteen classes docs/api/errors.md documents, one var each --
+// The twenty classes docs/api/errors.md documents, one var each --
 // Go has no constant struct literal, so these stand in for the
 // constants the design calls for: built once at package load and never
 // written to again.
@@ -225,6 +225,11 @@ var (
 	// account holding no passkey usable here, while the application
 	// requires one (Config.AdminPasskey).
 	classMustEnrolPasskey = problemClass{"must-enrol-passkey", "Passkey registration required"}
+	// classPasswordRequired (#146) is first-factor enrolment started with
+	// no password outside the window that lets it skip one: ask for the
+	// password. Nothing was checked, so it is not counted on the re-check
+	// budget, and it is not the wrong-password invalid-credentials.
+	classPasswordRequired = problemClass{"password-required", "Password required"}
 )
 
 // writeProblem writes an RFC 9457 application/problem+json body: type

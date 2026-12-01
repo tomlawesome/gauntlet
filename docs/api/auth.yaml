@@ -3,7 +3,7 @@ info:
   title: gauntlet gate HTTP API
   # Always the VERSION file's value; the release merge request bumps
   # both, and gate/contracttest fails if they differ.
-  version: 0.4.7
+  version: 0.4.8
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -1330,6 +1330,14 @@ paths:
         authenticator app, or a first factor is on hold waiting for its
         recovery codes to be confirmed, or the account has no local
         password. Reachable at the must-enrol-factor door.
+
+        The password may be left out (absent or empty) for the account's
+        first factor within five minutes of the sign-in that verified it
+        (#146, ADR-0019; `passwordFresh` on `GET /api/auth/session`): the
+        account holds no live second factor and nothing on hold. Left out
+        otherwise, the answer is `401` `password-required`, which is not
+        counted on the re-check budget. A password that is sent is always
+        checked and counted.
       parameters:
         - $ref: "#/components/parameters/CSRFHeader"
       requestBody:
@@ -1337,7 +1345,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PasswordRequest"
+              $ref: "#/components/schemas/FirstFactorPasswordRequest"
       responses:
         "200":
           description: The pending secret, as an otpauth URI, its QR code, and base32 text.
@@ -1370,7 +1378,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
-          $ref: "#/components/responses/SignInRequiredOrInvalidCredentials"
+          $ref: "#/components/responses/FirstFactorPasswordRefused"
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
@@ -1636,7 +1644,10 @@ paths:
         for an account with no local password before the body is read, and
         (`409`, after the password) while a first factor is on hold
         waiting for its recovery codes to be confirmed. Reachable at the
-        must-enrol-factor door.
+        must-enrol-factor door. The password may be left out for the
+        account's first factor within five minutes of the sign-in that
+        verified it, exactly as at `POST /api/auth/totp/enrol` (#146);
+        otherwise a missing password is `401` `password-required`.
       parameters:
         - $ref: "#/components/parameters/CSRFHeader"
       requestBody:
@@ -1644,7 +1655,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PasswordRequest"
+              $ref: "#/components/schemas/FirstFactorPasswordRequest"
       responses:
         "200":
           description: The creation options; sets the registration ceremony cookie.
@@ -1655,7 +1666,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
-          $ref: "#/components/responses/SignInRequiredOrInvalidCredentials"
+          $ref: "#/components/responses/FirstFactorPasswordRefused"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -3014,6 +3025,31 @@ components:
                     enum:
                       - https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#sign-in-required
                       - https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#invalid-credentials
+    FirstFactorPasswordRefused:
+      description: |
+        No valid session (class `sign-in-required`); or the caller's own
+        password was sent and was wrong (class `invalid-credentials`;
+        counted against the account's password re-check budget, `429`
+        once it is spent); or none was sent and the first-factor window
+        does not apply (class `password-required`, #146; not counted):
+        ask for the password and send it.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            const: Bearer realm="gate"
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - properties:
+                  type:
+                    enum:
+                      - https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#sign-in-required
+                      - https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#invalid-credentials
+                      - https://github.com/tomlawesome/gauntlet/blob/main/docs/api/errors.md#password-required
     StepUpRefused:
       description: |
         No valid session (class `sign-in-required`); or the caller's own
@@ -3345,6 +3381,13 @@ components:
       properties:
         password:
           type: string
+    FirstFactorPasswordRequest:
+      type: object
+      additionalProperties: false
+      description: The body of the two routes that start a first factor. `password` may be left out, or sent empty, within the first-factor window (#146); see each route.
+      properties:
+        password:
+          type: string
     CodeRequest:
       type: object
       additionalProperties: false
@@ -3624,6 +3667,17 @@ components:
         mustEnrolSecondFactor:
           type: boolean
           description: True only when the account has no live second factor yet -- every local-password account must hold one. Still true while a first factor is held for its recovery codes to be confirmed.
+        passwordFresh:
+          type: boolean
+          description: |
+            Present, true or false, only while `mustEnrolSecondFactor` is
+            true (#146, ADR-0019). True when `POST /api/auth/totp/enrol` and
+            `POST /api/auth/passkeys/register/begin` would start without the
+            password right now: the session's sign-in verified the password
+            less than five minutes ago (`gate.FirstFactorPasswordWindow`),
+            and nothing is on hold. A frontend may then skip its password
+            stage; a call that finds the window closed answers `401`
+            `password-required`, and the frontend asks for the password.
         mustEnrolPasskey:
           type: boolean
           description: True exactly when the session is stopped at the admin passkey door (#82) -- the application requires every admin to hold a passkey, and this admin holds none usable at this address (an authenticator app does not count). May be true beside `mustEnrolSecondFactor`.

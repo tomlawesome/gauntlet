@@ -158,6 +158,20 @@ type Session struct {
 	// Client is the browser this session signed in from, as CreateFrom
 	// recorded it; empty when created through Create.
 	Client SessionClient
+	// PasswordProvenAt is when the account's password was last verified
+	// for the sign-in this session carries (#146, ADR-0019): zero, meaning
+	// no proof, unless the session was issued through CreateProven with a
+	// time. gate stamps it only where the password was checked for the
+	// request that issues the session -- a password sign-in, first-run
+	// registration, a password change -- or, for a sign-in held for an
+	// emailed or escape code, when its password step was. A session that
+	// continues another (CreateContinuing, Resume) keeps the value
+	// unchanged, and nothing else sets it: not Validate, not a password
+	// re-check inside a session, not single sign-on. gate reads it only to
+	// let first-factor enrolment skip the password within
+	// gate.FirstFactorPasswordWindow; it is never a general proof of a
+	// recent password.
+	PasswordProvenAt time.Time
 }
 
 // Ref is a one-way reference to this session: the first 32 hex
@@ -260,12 +274,22 @@ func (s *SessionStore) Create(userID string, now time.Time) Session {
 
 // CreateFrom starts a new session for userID, recording client so the
 // account's owner can recognise it later (ListForUser). The client is
-// cleaned and cut before it is kept (SessionClient.Clean).
+// cleaned and cut before it is kept (SessionClient.Clean). The session
+// carries no password proof (PasswordProvenAt zero); it is CreateProven
+// with a zero time.
 func (s *SessionStore) CreateFrom(userID string, client SessionClient, now time.Time) Session {
+	return s.CreateProven(userID, client, time.Time{}, now)
+}
+
+// CreateProven is CreateFrom for a session whose PasswordProvenAt is
+// passwordProvenAt: when the password was verified for the sign-in it
+// carries (#146), or zero for none. The caller decides the time; the
+// store never invents one.
+func (s *SessionStore) CreateProven(userID string, client SessionClient, passwordProvenAt, now time.Time) Session {
 	client = client.Clean()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sess := Session{ID: newID(), UserID: userID, IssuedAt: now, ExpiresAt: now.Add(s.ttl), LastUsedAt: now, Client: client}
+	sess := Session{ID: newID(), UserID: userID, IssuedAt: now, ExpiresAt: now.Add(s.ttl), LastUsedAt: now, Client: client, PasswordProvenAt: passwordProvenAt}
 	s.sessions[sess.ID] = sess
 	if s.byUser[userID] == nil {
 		s.byUser[userID] = make(map[string]struct{})
@@ -278,9 +302,9 @@ func (s *SessionStore) CreateFrom(userID string, client SessionClient, now time.
 
 // CreateContinuing starts a new session for from.UserID that continues
 // from rather than starting a new sign-in: a new ID, but from's IssuedAt,
-// so the lifetime ceiling does not move, and from's unusual-sign-in
-// signals and method, since the sign-in they describe was judged once
-// already. Its client is client, cleaned as CreateFrom does. Its expiry
+// so the lifetime ceiling does not move, from's PasswordProvenAt, and
+// from's unusual-sign-in signals and method, since the sign-in they
+// describe was judged once already. Its client is client, cleaned as CreateFrom does. Its expiry
 // is now plus the idle timeout, never past the ceiling.
 //
 // It is the one way a route that rotates a session without a whole
@@ -298,7 +322,7 @@ func (s *SessionStore) CreateContinuing(from Session, client SessionClient, now 
 	if deadline, capped := s.deadline(from); capped {
 		expires = earliest(expires, deadline)
 	}
-	sess := Session{ID: newID(), UserID: from.UserID, IssuedAt: from.IssuedAt, ExpiresAt: expires, LastUsedAt: now, Client: client}
+	sess := Session{ID: newID(), UserID: from.UserID, IssuedAt: from.IssuedAt, ExpiresAt: expires, LastUsedAt: now, Client: client, PasswordProvenAt: from.PasswordProvenAt}
 	s.sessions[sess.ID] = sess
 	if s.byUser[sess.UserID] == nil {
 		s.byUser[sess.UserID] = make(map[string]struct{})
@@ -515,7 +539,8 @@ func (s *SessionStore) Resumable(id string, now time.Time) (Session, bool) {
 // the same account in one step, under the lock, so two requests resuming
 // one session cannot both succeed: the second finds it gone and gets
 // false. The new session has a new ID (ASVS 7.2.4), the old session's
-// IssuedAt -- the lifetime ceiling does not move -- and its unusual-
+// IssuedAt -- the lifetime ceiling does not move -- its PasswordProvenAt
+// unchanged, though resuming asks for the password (#146), and its unusual-
 // sign-in signals and method, since it continues a sign-in already judged; its
 // client is client, cleaned as CreateFrom does. Its expiry is now plus
 // the idle timeout, never past the ceiling.
@@ -532,7 +557,7 @@ func (s *SessionStore) Resume(id string, client SessionClient, now time.Time) (S
 	s.removeLocked(old)
 	client.Unusual, client.Method = old.Client.Unusual, old.Client.Method
 	deadline, _ := s.deadline(old) // resumable implies a ceiling
-	sess := Session{ID: newID(), UserID: old.UserID, IssuedAt: old.IssuedAt, ExpiresAt: earliest(now.Add(s.ttl), deadline), LastUsedAt: now, Client: client}
+	sess := Session{ID: newID(), UserID: old.UserID, IssuedAt: old.IssuedAt, ExpiresAt: earliest(now.Add(s.ttl), deadline), LastUsedAt: now, Client: client, PasswordProvenAt: old.PasswordProvenAt}
 	s.sessions[sess.ID] = sess
 	if s.byUser[sess.UserID] == nil {
 		s.byUser[sess.UserID] = make(map[string]struct{})

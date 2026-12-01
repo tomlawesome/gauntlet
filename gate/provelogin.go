@@ -34,7 +34,7 @@ func (g *Gate) startProve(w http.ResponseWriter, r *http.Request, user *gauntlet
 	}
 	ticket, err := confirmLoginCodec.seal(confirmLoginState{
 		UserID: user.ID, IssuedAt: now, ID: id,
-		Signals: signals, Method: method, Prove: true,
+		Signals: signals, Method: method, PasswordAt: passwordProvedAt(method, now), Prove: true,
 	})
 	if err != nil {
 		g.logError(err.Error())

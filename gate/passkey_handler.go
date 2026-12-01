@@ -185,9 +185,11 @@ func (g *Gate) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request
 	}
 	// The freshly authenticated copy is also the re-read the exclude
 	// list needs: this account's passkeys as of now, not as of Protect's
-	// session check.
+	// session check. Where the password is left out within
+	// FirstFactorPasswordWindow (#146), recheckEnrolPassword reads the
+	// account itself for the same copy.
 	now := g.now()
-	current, ok := g.recheckPassword(w, r, user, req.Password, "incorrect password", now)
+	current, ok := g.recheckEnrolPassword(w, r, user, req.Password, now)
 	if !ok {
 		return
 	}

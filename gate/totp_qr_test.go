@@ -168,10 +168,12 @@ func TestTOTPEnrolSucceedsForALongNonASCIIUsername(t *testing.T) {
 
 // The refusals that come before the encoder are unchanged, and none of
 // them answers a `qr`: 400 for a body that is not JSON, 401 for a wrong
-// or missing password, 409 while an app is already active.
+// or missing password, 409 while an app is already active. The session
+// carries no password proof, so the first-factor window (#146) does not
+// let the missing password through.
 func TestTOTPEnrolRefusalsCarryNoQRPattern(t *testing.T) {
 	g, ts, _ := totpFixture(t)
-	bob := loggedInClient(t, ts, totpBobUsername, totpBobPassword)
+	bob := unstampedClient(t, g, ts, totpBobID(t, g))
 
 	for name, tc := range map[string]struct {
 		body any

@@ -348,7 +348,9 @@ func (g *Gate) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// The session this browser already held for the account ends here:
 	// the cookie below replaces it, and nothing else would (ASVS 7.2.4;
 	// see revokeReplacedSession).
-	notice := g.completeSignIn(w, r, user, res, gauntlet.SignInMethodPassword, place, verdict, now)
+	// The password was verified by this request: the session is stamped
+	// with it (#146).
+	notice := g.completeSignIn(w, r, user, res, gauntlet.SignInMethodPassword, now, place, verdict, now)
 	writeJSON(w, http.StatusOK, map[string]any{"username": user.Username, "role": user.Role})
 	g.notify(r.Context(), notice)
 }
@@ -545,7 +547,9 @@ func (g *Gate) completeLoginFactor(w http.ResponseWriter, r *http.Request, user 
 	// As in handleLogin: the session this browser held for the account
 	// is replaced by the cookie below, so it ends here (ASVS 7.2.4). Only
 	// here, not at the password step, which issues no session.
-	notice := g.completeSignIn(w, r, user, res, method, place, verdict, now)
+	// No password stamp (#146): the password was checked by an earlier
+	// request, and an account with a second factor never skips it.
+	notice := g.completeSignIn(w, r, user, res, method, time.Time{}, place, verdict, now)
 	writeJSON(w, http.StatusOK, map[string]any{"username": user.Username, "role": user.Role})
 	g.notify(r.Context(), notice)
 }

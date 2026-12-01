@@ -635,9 +635,10 @@ func (g *Gate) spendAllowance(w http.ResponseWriter, r *http.Request, user *gaun
 // fails, nothing is flagged and nobody is told: the signals are dropped
 // (issueSignInSession). An allowed verdict has been through
 // spendAllowance first. It returns the notice to send once the response
-// is written (notifyUnusualSignIn), nil for none.
-func (g *Gate) completeSignIn(w http.ResponseWriter, r *http.Request, user *gauntlet.User, res loginReservation, method gauntlet.SignInMethod, place signInPlace, v unusualVerdict, now time.Time) *AccountNotice {
-	sess, signals := g.issueSignInSession(w, r, user.ID, place, v.signals, method, v.remembered, now)
+// is written (notifyUnusualSignIn), nil for none. passwordProvenAt is
+// the session's PasswordProvenAt (#146), zero for none.
+func (g *Gate) completeSignIn(w http.ResponseWriter, r *http.Request, user *gauntlet.User, res loginReservation, method gauntlet.SignInMethod, passwordProvenAt time.Time, place signInPlace, v unusualVerdict, now time.Time) *AccountNotice {
+	sess, signals := g.issueSignInSession(w, r, user.ID, place, v.signals, method, passwordProvenAt, v.remembered, now)
 	ev := loginEvent(user, "", gauntlet.SignInSuccess, method)
 	ev.Client.Unusual, ev.Confirmed = signals, v.escape || v.allowed
 	if signals == 0 {

@@ -88,6 +88,8 @@ type escapeLoginState struct {
 	Signals  gauntlet.SignInSignals
 	// Method is how the credentials were presented.
 	Method gauntlet.SignInMethod
+	// PasswordAt is confirmLoginState.PasswordAt's twin (#146).
+	PasswordAt time.Time
 }
 
 // escapeLoginCodec seals the ticket with its own per-process key, so a
@@ -169,6 +171,7 @@ func (g *Gate) startEscape(w http.ResponseWriter, r *http.Request, user *gauntle
 	ticket, err := escapeLoginCodec.seal(escapeLoginState{
 		UserID: user.ID, IssuedAt: now, ID: id,
 		CodeHash: escapeCodeHash(canonical), Signals: signals, Method: method,
+		PasswordAt: passwordProvedAt(method, now),
 	})
 	if err != nil {
 		g.logError(err.Error())
@@ -263,7 +266,7 @@ func (g *Gate) handleLoginEscape(w http.ResponseWriter, r *http.Request) {
 	g.completeLogin(res, now)
 	g.clearEscapeLoginCookie(w)
 	place := g.placeOf(r, res.address)
-	notice := g.completeSignIn(w, r, user, res, st.Method, place,
+	notice := g.completeSignIn(w, r, user, res, st.Method, st.PasswordAt, place,
 		unusualVerdict{action: UnusualSignInBlock, signals: st.Signals, reason: "escape", escape: true}, now)
 	writeJSON(w, http.StatusOK, map[string]any{"username": user.Username, "role": user.Role})
 	g.notify(r.Context(), notice)
