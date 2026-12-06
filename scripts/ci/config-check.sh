@@ -4,15 +4,19 @@
 # image and on the host.
 #
 #   config-check.sh pins [FILE]
-#     Each pinned agent-infra include `ref:` equals its job's SHA variable
-#     (publish-gate: PUBLISH_GATE_SHA, private-details: PRIVATE_DETAILS_SHA),
-#     and each is exactly 40 lowercase hex characters.
+#     Each pinned agent-infra include `ref:` equals the commit its job is
+#     told to fetch, and each is exactly 40 lowercase hex characters:
+#     publish-gate's `inputs: sha:` in the same include entry (#157),
+#     private-details' PRIVATE_DETAILS_SHA job variable.
 #   config-check.sh env JOB [FILE]
 #     JOB's pinned inputs in the process environment equal the committed
 #     values, the runner paths are the fixed ones, and the template's
 #     undeclared inputs are unset or empty. A pipeline variable that
-#     disagrees fails the job closed. JOB is publish-gate, private-details
-#     or renovate. For renovate, any RENOVATE_ name the file does not set
+#     disagrees fails the job closed. JOB is private-details or renovate.
+#     publish-gate has no env check: its settings are include inputs no
+#     variable can change, the template checks its own environment, and
+#     it must have no before_script to run one in (#157). For renovate,
+#     any RENOVATE_ name the file does not set
 #     fails except RENOVATE_DRY_RUN (extract, lookup or full) and
 #     RENOVATE_SECURITY_ONLY (true), each of which may also be empty. That
 #     is a tripwire for a mistaken owner variable, not the control. The
@@ -34,7 +38,6 @@ set -u
 
 PROG=config-check
 RULES_PATH=/etc/private-details/rules.toml
-KEY_PATH=/etc/gauntlet-publish-gate/key
 
 die2() { echo "$PROG: $*" >&2; exit 2; }
 
@@ -84,15 +87,44 @@ include_refs() {
     END { done() }' "$2"
 }
 
+# include_input_shas TEMPLATE FILE: prints the `sha:` of the `inputs:`
+# block of every include entry whose file: is TEMPLATE, one per line. A
+# sha: anywhere else (another entry, a job variable, a comment) is not
+# read.
+include_input_shas() {
+  awk -v t="$1" '
+    function done(   i) { if (item && f == t) for (i = 1; i <= ns; i++) print sv[i]; item = 0; f = ""; ns = 0; inp = 0 }
+    function val(s,   v) {
+      v = s; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v)
+      sub(/[ \t]+$/, "", v)
+      if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+      return v
+    }
+    /^[ \t]*#/ { next }
+    /^[^ \t-]/ { done(); inc = ($0 ~ /^include:/); next }
+    !inc { next }
+    /^  - / { done(); item = 1; inp = 0; s = $0; sub(/^  - /, "", s)
+      if (s ~ /^file:/) f = val(s); next }
+    item && /^    [a-z_]+:/ {
+      inp = ($0 ~ /^    inputs:[ \t]*$/)
+      if ($0 ~ /^    file:/) f = val($0)
+      next
+    }
+    item && inp && /^      sha:/ { sv[++ns] = val($0) }
+    END { done() }' "$2"
+}
+
 is_sha() {
   [ "${#1}" -eq 40 ] || return 1
   case $1 in *[!0-9a-f]*) return 1 ;; esac
   return 0
 }
 
-# check_pair LABEL TEMPLATE JOB VAR FILE: sets PAIR_RC to 0, 1 or 2.
+# check_pair LABEL TEMPLATE WHAT VALS FILE: VALS holds every value found
+# for the commit the job fetches, one per line; WHAT names where it is
+# read from, for messages. Sets PAIR_RC to 0, 1 or 2.
 check_pair() {
-  label="$1"; tmpl="$2"; job="$3"; var="$4"; file="$5"
+  label="$1"; tmpl="$2"; var="$3"; vals="$4"; file="$5"
   PAIR_RC=0
   refs="$(include_refs "$tmpl" "$file")"
   nref=0; ref=""
@@ -100,7 +132,6 @@ check_pair() {
     nref="$(printf '%s\n' "$refs" | wc -l | tr -d ' ')"
     ref="$refs"
   fi
-  vals="$(job_vars "$job" "$file" | sed -n "s/^$var=//p")"
   nval=0
   [ -n "$vals" ] && nval="$(printf '%s\n' "$vals" | wc -l | tr -d ' ')"
   if [ "$nref" -ne 1 ]; then
@@ -111,7 +142,7 @@ check_pair() {
     PAIR_RC=2
   fi
   if [ "$nval" -ne 1 ]; then
-    echo "$PROG: pins: $label: $var appears $nval times in the job's variables, want 1" >&2
+    echo "$PROG: pins: $label: $var appears $nval times, want 1" >&2
     PAIR_RC=2
   elif ! is_sha "$vals"; then
     echo "$PROG: pins: $label: $var is not 40 lowercase hex characters" >&2
@@ -127,9 +158,13 @@ do_pins() {
   file="${1:-.gitlab-ci.yml}"
   readable "$file"
   rc=0
-  check_pair publish-gate scripts/publish-gate/ci-template.yml publish-gate PUBLISH_GATE_SHA "$file"
+  tmpl=scripts/publish-gate/ci-template.yml
+  check_pair publish-gate "$tmpl" "the include's inputs sha" \
+    "$(include_input_shas "$tmpl" "$file")" "$file"
   [ "$PAIR_RC" -gt "$rc" ] && rc=$PAIR_RC
-  check_pair private-details scripts/private-details/ci-template.yml private-details PRIVATE_DETAILS_SHA "$file"
+  check_pair private-details scripts/private-details/ci-template.yml \
+    "the job's PRIVATE_DETAILS_SHA variable" \
+    "$(job_vars private-details "$file" | sed -n 's/^PRIVATE_DETAILS_SHA=//p')" "$file"
   [ "$PAIR_RC" -gt "$rc" ] && rc=$PAIR_RC
   [ "$rc" -eq 0 ] && echo "$PROG: pins: ok"
   return "$rc"
@@ -142,17 +177,14 @@ env_val() { eval "ENV_VAL=\${$1-}"; eval "ENV_SET=\${$1+1}"; }
 do_env() {
   job="${1:-}"; file="${2:-.gitlab-ci.yml}"
   case $job in
-    publish-gate)
-      from_file="PUBLISH_GATE_SHA PUBLISH_REMOTE PUBLISH_AUTHOR_NAME PUBLISH_AUTHOR_EMAIL"
-      forbid="PRIVATE_DETAILS_SCAN GITLEAKS PUBLISH_REVIEWED_FILES PUBLISH_BRANCH PUBLISH_COMMIT" ;;
     private-details)
       from_file="PRIVATE_DETAILS_SHA PRIVATE_DETAILS_SINCE"
       forbid="PRIVATE_DETAILS_ALLOWLIST PRIVATE_DETAILS_ALLOWLIST_ONLY GITLEAKS" ;;
     renovate)
-      from_file="RENOVATE_PLATFORM RENOVATE_AUTODISCOVER RENOVATE_ONBOARDING RENOVATE_REQUIRE_CONFIG LOG_LEVEL GOPROXY GOPRIVATE"
+      from_file="RENOVATE_PLATFORM RENOVATE_AUTODISCOVER RENOVATE_ONBOARDING RENOVATE_REQUIRE_CONFIG RENOVATE_DOCKER_MAX_PAGES LOG_LEVEL GOPROXY GOPRIVATE"
       forbid="RENOVATE_TOKEN GITHUB_COM_TOKEN HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY NODE_OPTIONS NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED RENOVATE_ADDITIONAL_CONFIG_FILE RENOVATE_CONFIG_FILE" ;;
-    '') die2 "env: missing JOB (publish-gate, private-details or renovate)" ;;
-    *) die2 "env: unknown JOB (want publish-gate, private-details or renovate)" ;;
+    '') die2 "env: missing JOB (private-details or renovate)" ;;
+    *) die2 "env: unknown JOB (want private-details or renovate)" ;;
   esac
   readable "$file"
   vars="$(job_vars "$job" "$file")"
@@ -182,10 +214,6 @@ do_env() {
     env_val PRIVATE_DETAILS_RULES
     if [ -z "$ENV_SET" ] || [ "$ENV_VAL" != "$RULES_PATH" ]; then bad="$bad PRIVATE_DETAILS_RULES"; fi
   fi
-  if [ "$job" = publish-gate ]; then
-    env_val PUBLISH_GATE_SSH_KEY
-    if [ -z "$ENV_SET" ] || [ "$ENV_VAL" != "$KEY_PATH" ]; then bad="$bad PUBLISH_GATE_SSH_KEY"; fi
-  fi
   for name in $forbid; do
     env_val "$name"
     [ -n "$ENV_VAL" ] && bad="$bad $name"
@@ -196,8 +224,6 @@ do_env() {
   fi
   for name in $bad; do
     case $name in
-      PUBLISH_GATE_SSH_KEY)
-        echo "$PROG: env $job: $name is not the runner's key path: delete any CI/CD variable of that name, check the runner environment line (docs/releasing.md step 6)" >&2 ;;
       PRIVATE_DETAILS_RULES)
         echo "$PROG: env $job: $name is not the runner's mounted rules path" >&2 ;;
       RENOVATE_TOKEN|GITHUB_COM_TOKEN)
@@ -303,5 +329,5 @@ case $mode in
   pins) [ $# -le 1 ] || die2 "usage: config-check.sh pins [FILE]"; do_pins "$@" ;;
   env) [ $# -ge 1 ] && [ $# -le 2 ] || die2 "usage: config-check.sh env JOB [FILE]"; do_env "$@" ;;
   tags) [ $# -le 1 ] || die2 "usage: config-check.sh tags [FILE]"; do_tags "$@" ;;
-  *) die2 "usage: config-check.sh pins|env JOB|tags [FILE] (JOB: publish-gate, private-details or renovate)" ;;
+  *) die2 "usage: config-check.sh pins|env JOB|tags [FILE] (JOB: private-details or renovate)" ;;
 esac

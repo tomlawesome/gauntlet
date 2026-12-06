@@ -15,7 +15,8 @@ import (
 // Nothing else gains a window: application step-up (ADR-0017), adding a
 // factor beside a live one, the admin passkey door for an admin who
 // holds an authenticator app, and every other password re-check still
-// ask.
+// ask. An account with a first factor on hold does not skip either, and
+// a hold that has expired but not yet been cleared counts as on hold.
 
 // FirstFactorPasswordWindow is how long after the password was verified
 // for a session's sign-in that session may start its account's first

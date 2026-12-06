@@ -72,7 +72,7 @@ here.
   stores, so its existing data loads unchanged.
 - Each document has a top-level `version` (#29, ADR-0002 decision 1).
   Mikroview's documents load as version 1 unchanged. Gauntlet writes
-  accounts as version 10 (#28, #44, #43, #59, #58, #55, #67, #81), tokens as
+  accounts as version 11 (#28, #44, #43, #59, #58, #55, #67, #81, #107), tokens as
   version 3 (#59, #74) and the sign-in history as version 3 (#53, #54,
   #55); `docversion.go` lists what each version added. A document newer
   than the running build is refused.
@@ -128,8 +128,10 @@ github.com/tomlawesome/gauntlet
 │                               detail, and cleaning what does not
 ├── internal/seal/              Codec, New, MustNew -- turns a small value into an opaque cookie string
 ├── internal/evict/             Batch, Target, DownTo (copied from mikroview)
-├── internal/hashcost/          Use, Cheap -- cheap Argon2id hashes for this
-│                               module's own tests
+├── gauntlettest/               UseCheapPasswordHashes -- cheap Argon2id hashes for an
+│                               application's tests, and this module's own (ADR-0020)
+├── internal/hashcost/          Use, Cheap, OnChange -- the switch gauntlettest turns on;
+│                               this module's tests also turn it off for one test
 ├── internal/spent/             Set, New, Claim, Spent -- one-time-key tracking
 │                               shared by gate and passkey
 ├── internal/testutil/          fake OIDC provider (mikroview's fake_provider_test.go)
@@ -272,6 +274,7 @@ type User struct { // JSON tags exactly as mikroview internal/auth/store.go:81
     KnownBrowsers []KnownBrowser // new (#44): accounts version 4; none in older documents
     SeenCountries []SeenCountry; LastPlace *LastPlace // new (#55): accounts version 8; what unusual sign-ins are judged against, none/nil in older documents
     SignInAllowedUntil time.Time // new (#81): accounts version 10; an admin's allowance of the next sign-in, read with SignInAllowanceLive; zero in older documents
+    HeldSignIn *HeldSignIn // new (#107): accounts version 11; the latest sign-in the unusual-sign-in policy held, set by HoldSignIn, cleared by RememberSignIn; nil in older documents
     OIDCIssuer, OIDCSubject string; HasLocalPassword bool
     ResetCodeHash string; ResetCodeExpiresAt time.Time; MustChangePassword bool
     TOTPSecret string; TOTPConfirmedAt time.Time; TOTPLastCounter uint64
@@ -309,7 +312,7 @@ func (s *Store) TransferAdmin(toUsername string, now time.Time) (from, to *User,
 func (s *Store) Admin() *User                                                              // an admin: the first by username (#67)
 func (s *Store) Admins() []User                                                            // new (#67): every admin, by username, credentials blanked
 func (s *Store) HasLocalAdmin() bool                                                       // any admin has a local password
-func (s *Store) Authenticate(username, password string, now time.Time) (*User, error)     // also redeems a live reset code; rechecks a BreachCheckPending account (#43)
+func (s *Store) Authenticate(username, password string, now time.Time) (*User, error)     // also redeems a live reset code; rechecks a BreachCheckPending account (#43); brings an old-cost password hash to the current cost (#153)
 func (s *Store) Get(id string) (*User, bool)
 func (s *Store) ByUsername(username string) (*User, bool)
 func (s *Store) ByOIDCIdentity(issuer, subject string) (*User, bool)
@@ -366,7 +369,7 @@ type PasskeyAssertion struct { CredentialID []byte; SignCount uint32; CloneWarni
 var ErrPasskeyCeremonyInvalid error // wrapped by passkey's Finish methods for a dead ceremony: unreadable, other ceremony, expired, already used
 
 func HashPassword(password string) (string, error)   // Argon2id (64 MiB of memory, 3 passes, 4 threads), 16-byte random salt, 32-byte key
-func VerifyPassword(password, encoded string) bool   // compared in a way that takes the same time whether or not it matches; parameters read from the encoded string
+func VerifyPassword(password, encoded string) bool   // compared in a way that takes the same time whether or not it matches; parameters read from the encoded string, refused before hashing above 4 times the current cost or below the floor of 64 MiB and 3 passes (#152)
 type KDFParams struct{ Memory, Time uint32; Threads uint8 }
 func DefaultKDFParams() KDFParams
 func (p KDFParams) Valid() bool      // zero fields refused, never derived cheaply
@@ -926,6 +929,44 @@ answer clears the mark; no answer leaves it. A new password, a reset
 code and an SSO link that removes the local password all settle the
 mark. SSO-provisioned accounts never reach any of this (owner,
 2026-10-02, on #43).
+
+**Hash cost upgrade** (#153). Each hash carries the Argon2id cost it
+was made with, so raising the cost in `password.go` does not lock
+anyone out -- but an old hash stays at the old cost until the password
+is typed again. So `Authenticate`, once a password has verified, checks
+the stored hash's memory, passes and threads against the current cost
+(`hashNeedsUpgrade`) and, if any differs, hashes the typed password
+again at the current cost, outside the store's lock, and saves it in
+place of the old hash if that is still the one checked (OWASP's
+upgrade at next sign-in; PHP's `password_needs_rehash`). It is not a
+password change: no session ends, `PasswordChangedAt` and the
+breach-check mark stay. A failed upgrade signs in on the old hash and
+the next sign-in tries again. Since a twin sign-in's upgrade also moves
+the stored hash, a hash found moved after the check (#80) gets one more
+check of the password against the hash now stored: a changed password
+still fails, an upgraded one passes. Reset codes and recovery codes are
+never upgraded. Accepted cost: after a raise, a wrong password for an
+account not yet upgraded is refused a little faster than an unknown
+username, whose dummy hash is at the current cost.
+
+**Hash floor** (#152, ADR-0020). `VerifyPassword` refuses, before any
+hashing, a stored hash with under 64 MiB of memory or under 3 passes:
+the lowest cost gauntlet has ever issued. The floor is its own pair of
+constants (`minVerifyMemory`, `minVerifyTime`), not the current cost,
+so raising the cost never raises it; a hash between the floor and the
+current cost is upgraded as above, and one below it is refused, never
+upgraded. It sits in `VerifyPassword`, so passwords, reset codes and
+recovery codes are all covered. Threads are not floored. A refusal is
+faster than a real check; only a hand-written store can hold such a
+hash, and an admin reset code is the way back for its account.
+
+**Cheap hashes in tests** (ADR-0020). `gauntlettest.UseCheapPasswordHashes(m)`,
+called from `TestMain`, makes new hashes 64 KiB and 1 pass for the rest
+of the test process and lowers the floor to match. It panics outside a
+test binary and has no off switch. It does not import the root package
+(whose own tests call it), so the dummy hash is remade through a hook
+the root package registers with `internal/hashcost`, which runs it on
+each real change of the setting; the dummy hash is held atomically.
 
 ### 1.4 `gauntlet/oidc`
 
@@ -1950,7 +1991,7 @@ once, which is the price of sharing and the reason fixes land once.
 | Token kind confusion | `Authenticate(raw, want)` refuses any other kind | kept; unknown kinds in the document are logged and never authenticate |
 | Plaintext at rest | SHA-256 of a 128-bit random value; raw shown once | kept, and documented why SHA-256 not Argon2id here |
 | A token valid for years, and a leaked one no scanner recognises | no expiry, a bare hex value | new (#74), GitHub's personal-access-token lifecycle: `Token.ExpiresAt`, a year by default, `never` only by asking (a router's ingest token would stop reporting on its expiry day); `Authenticate` refuses an expired token as it refuses an unknown one; `Gate.SweepTokens` removes tokens unused for a year (`token.removed_unused`) and tokens whose creating account is gone (`token.removed_orphaned`), and sends `NoticeTokenExpiring` once per token, seven days ahead; new values start `gnt_` and `.gitleaks.toml` has a rule for them, while the old bare shape still authenticates. Tokens that exist already keep no expiry |
-| Username or token enumeration | one 401 body for missing, wrong and revoked; `ErrInvalidCredentials` for unknown user and wrong password alike; dummy Argon2id hash so timing matches | kept |
+| Username or token enumeration | one 401 body for missing, wrong and revoked; `ErrInvalidCredentials` for unknown user and wrong password alike; dummy Argon2id hash so timing matches | kept; after a raise of the hash cost, timing matches for an account once its hash is upgraded at its next sign-in (#153) |
 | Argon2id as a DoS lever | 64 MiB per hash, at most 4 concurrent (`maxConcurrentHashes`), login limiter in front | kept |
 | Unseen failures | only successes audited | new (#45): every failed sign-in, and every wrong password or code at an in-session re-check, is `user.login_failed`; a lockout or disable starting, through a known browser too, is `account.locked` or `account.disabled`, and an address ban starting is `address.banned` (#70); every audit record a request writes carries the client address; refused requests and oversize bodies are rated Warn lines (§1.5) |
 | Brute force: account lockouts | 5 failures per 5 min per IP and per username, bounded key map with batch eviction | changed (#19, #44, #70): each lockout lasts three times the last, 5 min up to 1 h. An existing account's counter is keyed by its ID and never evicted; its lockout is saved on the account, so a restart does not lift it (one save as it starts, one as it clears, not one per guess). Addresses and unknown names keep the capped map, expired keys dropped first |

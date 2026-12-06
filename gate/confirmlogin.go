@@ -172,7 +172,8 @@ const (
 // application to deliver it -- synchronously, before the response, under
 // decideTimeout (callBounded) -- and only then sets the ticket cookie
 // and records confirm_sent with the signals (no audit record, as
-// password_ok writes none). Nothing is written to the account.
+// password_ok writes none). Its one write to the account is the
+// held sign-in (holdSignIn, #107), made after the record.
 //
 // Before minting anything it counts the send on the account's
 // confirmation-code budget (ReserveDelivery, #84; its resend cooldown

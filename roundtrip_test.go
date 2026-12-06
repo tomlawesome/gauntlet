@@ -15,7 +15,7 @@ import (
 	"github.com/tomlawesome/gauntlet/persist"
 )
 
-// accountsFixture is a version-10 accounts document, written out by hand
+// accountsFixture is a version-11 accounts document, written out by hand
 // and frozen: it is the stored format as birdcage and mikroview hold it
 // on disk, not what this build's structs happen to produce. A renamed
 // or dropped JSON tag changes what loading it and saving it back
@@ -401,7 +401,7 @@ func openSaveAndCompare(t *testing.T, doc, want string) *Store {
 // correctly as zero, so no migration code exists. The every-field
 // fixture without them, at version 1, opens with them zero and the
 // session cutoff at passwordChangedAt, and its next save writes exactly
-// the fixture without the others, now at version 10 and seq 1 (stamped
+// the fixture without the others, now at version 11 and seq 1 (stamped
 // from zero).
 func TestAVersion1AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 	const sessionsLine = "      \"sessionsEndedAt\": \"2026-01-02T03:06:05Z\",\n"
@@ -432,7 +432,7 @@ func TestAVersion1AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 // counted either. The every-field fixture without them (or the later
 // versions' knownBrowsers, breachCheckPending and seq), at version 2,
 // opens with both zero, its lockout still in force, and saves back as
-// exactly the fixture without the others at version 10, seq stamped at 1.
+// exactly the fixture without the others at version 11, seq stamped at 1.
 func TestAVersion2AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 	v2 := fixtureAtVersion(t, 2, lockoutLines, knownBrowserLines, breachLines, seqLine, totpPendingLine, heldLines, unusualLines, allowanceLine, heldSignInLines)
 	want := fixtureAtVersion(t, 11, lockoutLines, knownBrowserLines, breachLines, totpPendingLine, heldLines, unusualLines, allowanceLine, heldSignInLines)
@@ -457,7 +457,7 @@ func TestAVersion2AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 // a build without the field issued. The every-field fixture without it
 // (or version 5's breachCheckPending and version 6's seq), at version 3,
 // opens with no browser remembered and everything else intact, and
-// saves back as exactly the fixture without the others at version 10,
+// saves back as exactly the fixture without the others at version 11,
 // seq stamped at 1 -- after which a build reading only up to version 3
 // refuses it (errNewerDocument).
 func TestAVersion3AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
@@ -486,7 +486,7 @@ func TestAVersion3AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 // that wrote version 4 accepted a password HIBP had not answered for.
 // The every-field fixture without it (or version 6's seq), at version 4,
 // opens with no recheck pending and everything else intact, and saves
-// back as exactly the fixture without them at version 10, seq stamped at
+// back as exactly the fixture without them at version 11, seq stamped at
 // 1 -- after which a build reading only up to version 4 refuses it
 // (errNewerDocument), rather than drop a recheck that is owed. A
 // version-6 document with the mark set opens with it set and round-trips
@@ -546,7 +546,7 @@ func TestAVersion5AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 // which a version-6 document does not carry and which read correctly as
 // zero and nil -- nothing on hold. The every-field fixture without them
 // opens with every other field intact and saves back as exactly the
-// fixture without them at version 10 -- after which a build reading only
+// fixture without them at version 11 -- after which a build reading only
 // up to version 6 refuses it (errNewerDocument), rather than drop an
 // enrolment on hold.
 func TestAVersion6AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
@@ -626,7 +626,7 @@ func assertFixtureCoversEveryField(t *testing.T, fixture string, types ...reflec
 // remembered -- so the first sign-in after the upgrade sets a baseline
 // and raises nothing. The every-field fixture without them opens with
 // every other field intact and saves back as exactly the fixture
-// without them at version 10 -- after which a build reading only up to
+// without them at version 11 -- after which a build reading only up to
 // version 7 refuses it (errNewerDocument), rather than drop what the
 // account remembers.
 func TestAVersion7AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
@@ -661,7 +661,7 @@ func TestAVersion7AccountsDocumentOpensAndSavesAsVersion8(t *testing.T) {
 // -- v0.3.0's -- does not carry and which reads correctly as zero, no
 // allowance. The every-field fixture without it opens with every other
 // field intact and saves back as exactly the fixture without it at
-// version 10 -- after which a build reading only up to version 9
+// version 11 -- after which a build reading only up to version 9
 // refuses it (errNewerDocument), rather than drop a live allowance.
 func TestAVersion9AccountsDocumentOpensAndSavesAsVersion10(t *testing.T) {
 	v9 := fixtureAtVersion(t, 9, allowanceLine, heldSignInLines)

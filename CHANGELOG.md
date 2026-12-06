@@ -4,6 +4,45 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-02
+
+### Added
+
+- A password hash made at an older hashing cost is replaced with one at the
+  current cost the next time its account signs in with the right password,
+  so raising the cost reaches existing accounts too. This is not a password
+  change: no one is signed out (#153).
+- Package `gauntlettest` with `UseCheapPasswordHashes(m)`: call it from
+  `TestMain` to make your tests' password hashes cheap (64 KiB, one pass)
+  for the whole test process. It panics outside a test binary
+  (docs/using.md, "Faster tests"; ADR-0020; #152).
+
+### Fixed
+
+- A held sign-in is no longer put back on the account list after the account
+  has already completed a sign-in: a hold written late is skipped when a
+  sign-in finished at or after the time of the held attempt (#145).
+- Renovate again offers updates to images with more than 1,000 tags on
+  Docker Hub (its own and Go's). Docker Hub refuses to list more than
+  that to a caller who is not signed in; Renovate then lost every release
+  date, and the 3-day wait held those updates for good. The `renovate`
+  job now reads only the newest 1,000 (#150).
+
+### Security
+
+- A stored password, reset-code or recovery-code hash made below 64 MiB
+  of memory or 3 passes is now refused, whatever is typed, and is not
+  upgraded. gauntlet has never issued such a hash, so only a store
+  edited by hand can hold one. If an account is refused this way, an
+  admin issues it a reset code and the user sets a new password; a
+  recovery code below the floor is replaced by generating new ones
+  (#152, ADR-0020).
+- The job that publishes each release to GitHub now uses agent-infra's
+  current publish gate. It installs nothing while it runs, carries
+  GitHub's host keys itself, and clears its environment before it
+  touches the deploy key, so a changed package or web endpoint can no
+  longer run code beside that key (#157).
+
 ## [0.4.8] - 2026-11-29
 
 ### Added
@@ -32,7 +71,13 @@ All notable changes to this project are documented in this file.
   the time of its password step. Single sign-on, a passkey or
   second-factor sign-in and a password re-check never do, and rotating or
   resuming a session keeps the time it had. Adding a factor beside a live
-  one, the admin passkey door and every other re-check still ask.
+  one, the admin passkey door and every other re-check still ask. A hold
+  that has expired but not yet been cleared still counts as on hold.
+- An enrol call (`POST /api/auth/totp/enrol` or
+  `POST /api/auth/passkeys/register/begin`) with an empty password
+  outside the window used to answer `401` `invalid-credentials`. It now
+  answers `401` `password-required` (#146). An application that matched
+  the old class for that case may notice.
 
 ## [0.4.7] - 2026-11-25
 

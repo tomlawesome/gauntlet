@@ -22,7 +22,8 @@ import (
 
 // startProve mints a prove ticket for user's sign-in, sets its cookie
 // and records confirm_sent with the signals -- nothing is delivered
-// anywhere and nothing is written to the account. It reports whether the
+// anywhere. The one write to the account is the held sign-in
+// (holdSignIn, #107), made after the record. It reports whether the
 // ticket was made; when it was not (the random source or the sealing
 // failed) no cookie exists and the caller refuses the attempt
 // (prove-failed).

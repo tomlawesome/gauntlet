@@ -33,6 +33,10 @@ and the encrypted file backend (`persist.EncryptedFileBackend`) is that
 wrapper over a file (#18, #50, ADR-0005); finding and reading the key
 file stays with the app.
 
+**Apps that use it:** birdcage, mikroview and SYENM (owner, 2026-11-25).
+Tell their sessions when a release ships, and weigh a breaking change
+against all three.
+
 **Mikroview's auth code is the reference this module is read against**,
 continuously, until mikroview actually moves onto it (birdcage ADR-0005
 decision 3, mikroview #1202) -- not a one-time source to copy from.
@@ -121,5 +125,5 @@ gitleaks detect --no-banner
 shellcheck -S warning $(git ls-files '*.sh')  # as lint:shellcheck
 trivy fs --scanners vuln,license --severity HIGH,CRITICAL --exit-code 1 .  # Trivy 0.76.2, as lint:trivy
 sh scripts/ci/flake-check.sh --quarantined scripts/quarantine.txt docs/flakes.md  # flake log (#109)
-python3 -c "import yaml; yaml.safe_load(open('.gitlab-ci.yml'))"
+python3 -c "import yaml; yaml.SafeLoader.add_constructor('!reference', lambda l, n: l.construct_sequence(n)); yaml.safe_load(open('.gitlab-ci.yml'))"
 ```

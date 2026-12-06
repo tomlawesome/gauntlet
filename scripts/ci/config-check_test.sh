@@ -91,15 +91,18 @@ job_vars() {
 
 val_of() { job_vars "$1" "$REAL" | sed -n "s/^$2=//p"; }
 
-PG_SHA="$(val_of publish-gate PUBLISH_GATE_SHA)"
+# Line numbers (in REAL) of the publish-gate include's `file:` line and of the
+# `sha:` input under that same entry.
+PG_FILE_LINE="$(grep -n '^    file: scripts/publish-gate/ci-template.yml$' "$REAL" | cut -d: -f1)"
+PG_SHA_LINE="$(awk -v f="$PG_FILE_LINE" 'NR > f && /^      sha: / { print NR; exit } NR > f && /^  - / { exit }' "$REAL")"
+PG_SHA="$(sed -n "${PG_SHA_LINE}p" "$REAL" | sed -n 's/^ *sha: *\([0-9a-f]\{40\}\).*$/\1/p')"
 PD_SHA="$(val_of private-details PRIVATE_DETAILS_SHA)"
-if [ -z "$PG_SHA" ] || [ -z "$PD_SHA" ]; then
+if [ -z "$PG_FILE_LINE" ] || [ -z "$PG_SHA_LINE" ] || [ -z "$PG_SHA" ] || [ -z "$PD_SHA" ]; then
   echo "FAIL: fixture: cannot read the pinned SHAs from $REAL"
   exit 1
 fi
 
 RULES_PATH=/etc/private-details/rules.toml
-KEY_PATH=/etc/gauntlet-publish-gate/key
 
 # run_env JOB FILE [NAME=VALUE | -NAME]...: runs `env JOB FILE` in a clean
 # environment built from FILE's variables for JOB, the fixed runner paths,
@@ -117,7 +120,6 @@ run_env() {
   {
     cat "$base"
     printf 'PRIVATE_DETAILS_RULES=%s\n' "$RULES_PATH"
-    if [ "$job" = publish-gate ]; then printf 'PUBLISH_GATE_SSH_KEY=%s\n' "$KEY_PATH"; fi
   } >"$args_file"
   unset_list=""
   for o in "$@"; do
@@ -148,65 +150,126 @@ expect_rc "pins: real file passes" 0
 RC=$?
 expect_rc "pins: default FILE is .gitlab-ci.yml in the current directory" 0
 
+# swap_hex LINE OUT: copy REAL with the first hex digit of LINE's 40-hex value flipped.
+swap_hex() {
+  awk -v n="$1" '
+    NR == n && match($0, /[0-9a-f]{40}/) {
+      c = substr($0, RSTART, 1); d = (c == "0") ? "1" : "0"
+      $0 = substr($0, 1, RSTART - 1) d substr($0, RSTART + 1)
+    }
+    { print }' "$REAL" >"$2"
+}
+PG_REF_LINE=$((PG_FILE_LINE - 1))
+PG_FLIPPED="$(sed -n "${PG_SHA_LINE}p" "$REAL" >/dev/null; if [ "$(printf '%s' "$PG_SHA" | cut -c1)" = 0 ]; then echo 1; else echo 0; fi)$(printf '%s' "$PG_SHA" | cut -c2-)"
+
 flip_ref scripts/publish-gate/ci-template.yml "$TMP/pg-ref.yml"
 run_cmd pins "$TMP/pg-ref.yml"
-expect_rc "pins: publish-gate include ref differs -> 1" 1
+expect_rc "pins: publish-gate include ref differs from sha input -> 1" 1
 out_has "pins: names publish-gate" "publish-gate"
-out_lacks_word "pins: does not name the other pair" "private-details"
+out_lacks_word "pins: publish-gate fault does not name private-details" "private-details"
 out_lacks "pins: does not print the SHA" "$PG_SHA"
+out_lacks "pins: does not print the changed SHA" "$PG_FLIPPED"
+
+swap_hex "$PG_SHA_LINE" "$TMP/pg-sha-in.yml"
+run_cmd pins "$TMP/pg-sha-in.yml"
+expect_rc "pins: publish-gate sha input differs from include ref -> 1" 1
+out_has "pins: sha input differs, names publish-gate" "publish-gate"
+out_lacks_word "pins: sha input differs, does not name private-details" "private-details"
+out_lacks "pins: sha input differs, does not print the SHA" "$PG_SHA"
+out_lacks "pins: sha input differs, does not print the changed SHA" "$PG_FLIPPED"
 
 flip_ref scripts/private-details/ci-template.yml "$TMP/pd-ref.yml"
 run_cmd pins "$TMP/pd-ref.yml"
 expect_rc "pins: private-details include ref differs -> 1" 1
 out_has "pins: names private-details" "private-details"
-out_lacks_word "pins: does not name the other pair" "publish-gate"
+out_lacks_word "pins: private-details fault does not name publish-gate" "publish-gate"
 out_lacks "pins: does not print the SHA" "$PD_SHA"
-
-set_var PUBLISH_GATE_SHA "$(printf '%s' "$PG_SHA" | sed 's/^./0/; t; s/^./1/')" "$TMP/pg-var.yml"
-# the sed above can leave the value unchanged when it already starts with 0
-if [ "$(printf '%s' "$PG_SHA" | cut -c1)" = 0 ]; then
-  set_var PUBLISH_GATE_SHA "1$(printf '%s' "$PG_SHA" | cut -c2-)" "$TMP/pg-var.yml"
-fi
-run_cmd pins "$TMP/pg-var.yml"
-expect_rc "pins: PUBLISH_GATE_SHA differs from its include -> 1" 1
-out_has "pins: names publish-gate" "publish-gate"
 
 if [ "$(printf '%s' "$PD_SHA" | cut -c1)" = 0 ]; then d=1; else d=0; fi
 set_var PRIVATE_DETAILS_SHA "$d$(printf '%s' "$PD_SHA" | cut -c2-)" "$TMP/pd-var.yml"
 run_cmd pins "$TMP/pd-var.yml"
 expect_rc "pins: PRIVATE_DETAILS_SHA differs from its include -> 1" 1
 out_has "pins: names private-details" "private-details"
-out_lacks_word "pins: does not name the other pair" "publish-gate"
+out_lacks_word "pins: private-details fault does not name publish-gate" "publish-gate"
 
-sed '/^ *PUBLISH_GATE_SHA:/d' "$REAL" >"$TMP/pg-missing.yml"
+sed "${PG_SHA_LINE}d" "$REAL" >"$TMP/pg-missing.yml"
 run_cmd pins "$TMP/pg-missing.yml"
-expect_rc "pins: PUBLISH_GATE_SHA line deleted -> 2" 2
+expect_rc "pins: publish-gate sha input missing -> 2" 2
+out_has "pins: sha input missing, names publish-gate" "publish-gate"
+out_lacks "pins: sha input missing, does not print the SHA" "$PG_SHA"
 
 sed '/^ *PRIVATE_DETAILS_SHA:/d' "$REAL" >"$TMP/pd-missing.yml"
 run_cmd pins "$TMP/pd-missing.yml"
 expect_rc "pins: PRIVATE_DETAILS_SHA line deleted -> 2" 2
 
-awk '{ print } /^ +PUBLISH_GATE_SHA:/ { print }' "$REAL" >"$TMP/pg-dup.yml"
+awk -v n="$PG_SHA_LINE" '{ print } NR == n { print }' "$REAL" >"$TMP/pg-dup.yml"
 run_cmd pins "$TMP/pg-dup.yml"
-expect_rc "pins: PUBLISH_GATE_SHA present twice -> 2" 2
+expect_rc "pins: publish-gate sha input present twice -> 2" 2
 
 awk '{ print } /^ +PRIVATE_DETAILS_SHA:/ { print }' "$REAL" >"$TMP/pd-dup.yml"
 run_cmd pins "$TMP/pd-dup.yml"
 expect_rc "pins: PRIVATE_DETAILS_SHA present twice -> 2" 2
 
-# Not 40 lowercase hex: change the include and the variable together so the
-# pair is equal and only the format is wrong.
+# Not 40 lowercase hex: change the include ref and the sha input together so
+# the pair is equal and only the format is wrong.
 upper="$(printf '%s' "$PG_SHA" | tr 'a-f' 'A-F')"
 case "$upper" in "$PG_SHA") upper="" ;; esac
 if [ -n "$upper" ]; then
-  sed "s/$PG_SHA/$upper/g" "$REAL" >"$TMP/upper.yml"
+  sed "${PG_REF_LINE}s/$PG_SHA/$upper/;${PG_SHA_LINE}s/$PG_SHA/$upper/" "$REAL" >"$TMP/upper.yml"
   run_cmd pins "$TMP/upper.yml"
-  expect_rc "pins: equal but uppercase hex -> 2" 2
+  expect_rc "pins: publish-gate equal but uppercase hex -> 2" 2
+  out_lacks_word "pins: uppercase, does not name private-details" "private-details"
 fi
 short="$(printf '%s' "$PG_SHA" | cut -c2-)"
-sed "s/$PG_SHA/$short/g" "$REAL" >"$TMP/short.yml"
+sed "${PG_REF_LINE}s/$PG_SHA/$short/;${PG_SHA_LINE}s/$PG_SHA/$short/" "$REAL" >"$TMP/short.yml"
 run_cmd pins "$TMP/short.yml"
-expect_rc "pins: equal but 39 characters -> 2" 2
+expect_rc "pins: publish-gate equal but 39 characters -> 2" 2
+sed "${PG_SHA_LINE}s/$PG_SHA/$short/" "$REAL" >"$TMP/short-in.yml"
+run_cmd pins "$TMP/short-in.yml"
+expect_rc "pins: publish-gate sha input 39 characters, ref valid -> 2" 2
+
+# Decoy: a `sha:` under another include entry's inputs is not the
+# publish-gate input. With the real one removed the pair is incomplete -> 2.
+awk -v n="$PG_SHA_LINE" -v sha="$PG_SHA" '
+  NR == n { next }
+  { print }
+  /^    file: scripts\/batch-intake\/ci-template.yml$/ { print "    inputs:"; print "      sha: " sha }' "$REAL" >"$TMP/pg-decoy.yml"
+run_cmd pins "$TMP/pg-decoy.yml"
+expect_rc "pins: sha only under another include entry's inputs -> 2" 2
+out_has "pins: decoy sha input, names publish-gate" "publish-gate"
+
+# Decoy beside a valid input: the other entry's sha is ignored.
+awk -v sha="$PG_FLIPPED" '
+  { print }
+  /^    file: scripts\/batch-intake\/ci-template.yml$/ { print "    inputs:"; print "      sha: " sha }' "$REAL" >"$TMP/pg-decoy2.yml"
+run_cmd pins "$TMP/pg-decoy2.yml"
+expect_rc "pins: other entry's sha input ignored when the real one is valid -> 0" 0
+
+# A leftover PUBLISH_GATE_SHA job variable is not the input: equal to the ref
+# while the input differs is still a mismatch -> 1; with the input gone -> 2.
+PG_JOB_LINE="$(grep -n '^publish-gate:' "$REAL" | cut -d: -f1)"
+swap_hex "$PG_SHA_LINE" "$TMP/pg-leftover-base.yml"
+awk -v j="$PG_JOB_LINE" -v sha="$PG_SHA" '
+  { print }
+  NR == j { print "  variables:"; print "    PUBLISH_GATE_SHA: " sha }' "$TMP/pg-leftover-base.yml" >"$TMP/pg-leftover.yml"
+run_cmd pins "$TMP/pg-leftover.yml"
+expect_rc "pins: leftover PUBLISH_GATE_SHA job variable equal to ref, input differs -> 1" 1
+out_has "pins: leftover variable, names publish-gate" "publish-gate"
+out_lacks "pins: leftover variable, does not print the SHA" "$PG_SHA"
+awk -v j="$PG_JOB_LINE" -v n="$PG_SHA_LINE" -v sha="$PG_SHA" '
+  NR == n { next }
+  { print }
+  NR == j { print "  variables:"; print "    PUBLISH_GATE_SHA: " sha }' "$REAL" >"$TMP/pg-leftover2.yml"
+run_cmd pins "$TMP/pg-leftover2.yml"
+expect_rc "pins: leftover PUBLISH_GATE_SHA job variable, no sha input -> 2" 2
+
+# Commented-out sha lines are ignored.
+awk -v n="$PG_SHA_LINE" -v sha="$PG_FLIPPED" '{ print } NR == n { print "      # sha: " sha }' "$REAL" >"$TMP/pg-comment.yml"
+run_cmd pins "$TMP/pg-comment.yml"
+expect_rc "pins: commented '# sha:' beside the real input is ignored -> 0" 0
+awk -v n="$PG_SHA_LINE" -v sha="$PG_SHA" 'NR == n { print "      # sha: " sha; next } { print }' "$REAL" >"$TMP/pg-comment2.yml"
+run_cmd pins "$TMP/pg-comment2.yml"
+expect_rc "pins: only a commented '# sha:' (input removed) -> 2" 2
 
 # ---------------------------------------------------------------------------
 # env
@@ -214,8 +277,9 @@ expect_rc "pins: equal but 39 characters -> 2" 2
 
 BAD="zz-actual-marker-7"
 
+# env publish-gate was removed (#157): it is now an unknown JOB.
 run_env publish-gate "$REAL"
-expect_rc "env publish-gate: environment built from the file passes" 0
+expect_rc "env publish-gate: removed, now a usage error -> 2" 2
 
 run_env private-details "$REAL"
 expect_rc "env private-details: environment built from the file passes" 0
@@ -225,7 +289,6 @@ expect_rc "env private-details: environment built from the file passes" 0
 check_var() {
   job="$1"; name="$2"
   case "$name" in
-    PUBLISH_GATE_SSH_KEY) expected="$KEY_PATH" ;;
     PRIVATE_DETAILS_RULES) expected="$RULES_PATH" ;;
     *) expected="$(val_of "$job" "$name")" ;;
   esac
@@ -242,36 +305,13 @@ check_var() {
   fi
 }
 
-PG_EXACT="PUBLISH_GATE_SHA PUBLISH_REMOTE PUBLISH_AUTHOR_NAME PUBLISH_AUTHOR_EMAIL PUBLISH_GATE_SSH_KEY PRIVATE_DETAILS_RULES"
-PG_FORBID="PRIVATE_DETAILS_SCAN GITLEAKS PUBLISH_REVIEWED_FILES PUBLISH_BRANCH PUBLISH_COMMIT"
 PD_EXACT="PRIVATE_DETAILS_SHA PRIVATE_DETAILS_SINCE PRIVATE_DETAILS_RULES"
 PD_FORBID="PRIVATE_DETAILS_ALLOWLIST PRIVATE_DETAILS_ALLOWLIST_ONLY GITLEAKS"
 
-ALLNAMES="$PG_EXACT $PG_FORBID"
-for v in $PG_EXACT $PG_FORBID; do check_var publish-gate "$v"; done
 ALLNAMES="$PD_EXACT $PD_FORBID"
 for v in $PD_EXACT $PD_FORBID; do check_var private-details "$v"; done
 
-# A required variable that is absent also fails, by name.
-run_env publish-gate "$REAL" -PUBLISH_REMOTE
-expect_rc "env publish-gate: PUBLISH_REMOTE unset -> 1" 1
-out_has_word "env publish-gate: names PUBLISH_REMOTE" PUBLISH_REMOTE
-
-# Several at once: every failing name is listed.
-run_env publish-gate "$REAL" "PUBLISH_REMOTE=$BAD" "PUBLISH_COMMIT=$BAD"
-expect_rc "env publish-gate: two variables wrong -> 1" 1
-out_has_word "env publish-gate: names PUBLISH_REMOTE" PUBLISH_REMOTE
-out_has_word "env publish-gate: names PUBLISH_COMMIT" PUBLISH_COMMIT
-
-# Documented run-time switches are not checked.
-run_env publish-gate "$REAL" PUBLISH_DRY_RUN=1 PUBLISH_INIT_EXPECT=x PUBLISH_SCAN_TIMEOUT=60
-expect_rc "env publish-gate: PUBLISH_DRY_RUN, _INIT_EXPECT, _SCAN_TIMEOUT allowed" 0
-
 # Empty counts as unset for the forbidden variables.
-for v in $PG_FORBID; do
-  run_env publish-gate "$REAL" "$v="
-  expect_rc "env publish-gate: $v set to empty passes" 0
-done
 for v in $PD_FORBID; do
   run_env private-details "$REAL" "$v="
   expect_rc "env private-details: $v set to empty passes" 0
@@ -281,7 +321,7 @@ done
 run_env no-such-job "$REAL"
 expect_rc "env: unknown JOB -> 2" 2
 
-run_env publish-gate "$TMP/does-not-exist.yml"
+run_env private-details "$TMP/does-not-exist.yml"
 expect_rc "env: unreadable FILE -> 2" 2
 
 # ---------------------------------------------------------------------------
@@ -296,7 +336,7 @@ CI_DIR="/builds/example-group/example-project"
 # environment built from the renovate job's variables: (quotes stripped, the
 # $CI_... references expanded to the fixed values above), then the overrides.
 run_renovate() {
-  rfile="$REAL"
+  rfile="${REN_TEST_FILE:-$REAL}"
   rargs="$TMP/renargs"
   job_vars renovate "$REAL" | sed -e 's/="\(.*\)"$/=\1/' \
     -e "s|\$CI_API_V4_URL|$CI_API|g" -e "s|\$CI_PROJECT_PATH|$CI_PATH|g" \
@@ -318,7 +358,7 @@ run_renovate() {
   RC=$?
 }
 
-REN_FILE="RENOVATE_PLATFORM RENOVATE_AUTODISCOVER RENOVATE_ONBOARDING RENOVATE_REQUIRE_CONFIG LOG_LEVEL GOPROXY GOPRIVATE"
+REN_FILE="RENOVATE_PLATFORM RENOVATE_DOCKER_MAX_PAGES RENOVATE_AUTODISCOVER RENOVATE_ONBOARDING RENOVATE_REQUIRE_CONFIG LOG_LEVEL GOPROXY GOPRIVATE"
 REN_FORBID="RENOVATE_TOKEN GITHUB_COM_TOKEN HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY NODE_OPTIONS NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED RENOVATE_ADDITIONAL_CONFIG_FILE RENOVATE_CONFIG_FILE"
 
 run_renovate
@@ -337,6 +377,32 @@ for v in $REN_FILE; do
   expect_rc "env renovate: $v unset -> 1" 1
   out_has_word "env renovate: $v unset, named" "$v"
 done
+
+# RENOVATE_DOCKER_MAX_PAGES (#150): the real file sets exactly "10"; the check
+# exits 2 when the file's job variables: do not define it exactly once.
+MP_DEFS="$(job_vars renovate "$REAL" | grep -c '^RENOVATE_DOCKER_MAX_PAGES=')"
+MP_VAL="$(job_vars renovate "$REAL" | sed -n 's/^RENOVATE_DOCKER_MAX_PAGES=//p')"
+if [ "$MP_DEFS" = 1 ] && [ "$MP_VAL" = '"10"' ]; then
+  pass "renovate job in .gitlab-ci.yml sets RENOVATE_DOCKER_MAX_PAGES to \"10\""
+else
+  fail "renovate job in .gitlab-ci.yml sets RENOVATE_DOCKER_MAX_PAGES to \"10\" -- found $MP_DEFS definition(s), value '$MP_VAL'"
+fi
+run_renovate RENOVATE_DOCKER_MAX_PAGES=10
+expect_rc "env renovate: RENOVATE_DOCKER_MAX_PAGES=10 passes" 0
+run_renovate RENOVATE_DOCKER_MAX_PAGES=11
+expect_rc "env renovate: RENOVATE_DOCKER_MAX_PAGES=11 -> 1" 1
+grep -v '^    RENOVATE_DOCKER_MAX_PAGES:' "$REAL" >"$TMP/mp-none.yml"
+REN_TEST_FILE="$TMP/mp-none.yml"
+run_renovate RENOVATE_DOCKER_MAX_PAGES=10
+expect_rc "env renovate: RENOVATE_DOCKER_MAX_PAGES not defined in file -> 2" 2
+out_has_word "env renovate: RENOVATE_DOCKER_MAX_PAGES not defined in file, named" RENOVATE_DOCKER_MAX_PAGES
+awk '{ print } /^    RENOVATE_DOCKER_MAX_PAGES:/ { print }' "$REAL" >"$TMP/mp-two.yml"
+REN_TEST_FILE="$TMP/mp-two.yml"
+run_renovate RENOVATE_DOCKER_MAX_PAGES=10
+expect_rc "env renovate: RENOVATE_DOCKER_MAX_PAGES defined twice in file -> 2" 2
+out_has_word "env renovate: RENOVATE_DOCKER_MAX_PAGES defined twice in file, named" RENOVATE_DOCKER_MAX_PAGES
+# Back to the real file for every test below.
+unset REN_TEST_FILE
 
 # The control is the project setting, not this check: ENDPOINT and REPOSITORIES
 # are no longer compared, so any value (or none) passes.

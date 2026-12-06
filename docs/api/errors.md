@@ -203,13 +203,18 @@ Short route names such as `login/factor` are under `/api/auth/`.
   `POST /api/auth/passkeys/register/begin`, with `detail` "enter your
   password to continue". The password may be left out only when all of
   these hold:
-  - the account has no live second factor and nothing on hold;
+  - the account has no live second factor and nothing on hold (a hold
+    that has run out but not yet been cleared still counts);
   - the session's sign-in verified the password less than five minutes
     ago (`gate.FirstFactorPasswordWindow`): a password sign-in, first-run
     registration, a password change, or a sign-in held for an emailed or
     escape code whose password step was that recent.
 
   `GET /api/auth/session`'s `passwordFresh` says when they hold.
+- Change to notice: before 0.4.8, an enrol call with an empty password
+  outside the window answered `invalid-credentials`. It now answers
+  `password-required`. An application that matched the old class for
+  this case should match the new one.
 - Nothing was checked, so it is not counted on the password re-check
   budget, and it is not `invalid-credentials`. A password that is sent is
   always checked: a wrong one is `invalid-credentials` and counted.

@@ -14,17 +14,17 @@ import (
 
 	"github.com/tomlawesome/gauntlet"
 	"github.com/tomlawesome/gauntlet/gate"
-	"github.com/tomlawesome/gauntlet/internal/hashcost"
+	"github.com/tomlawesome/gauntlet/gauntlettest"
 	"github.com/tomlawesome/gauntlet/internal/testutil"
 	"github.com/tomlawesome/gauntlet/oidc"
 	"github.com/tomlawesome/gauntlet/passkey"
 	"github.com/tomlawesome/gauntlet/persist"
 )
 
-// TestMain runs with cheap password hashes (internal/hashcost), as
+// TestMain runs with cheap password hashes (gauntlettest), as
 // package gate's own tests do: nothing here is about the Argon2id cost.
 func TestMain(m *testing.M) {
-	hashcost.Use(true)
+	gauntlettest.UseCheapPasswordHashes(m)
 	os.Exit(m.Run())
 }
 

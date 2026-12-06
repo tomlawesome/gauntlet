@@ -694,8 +694,9 @@ func writeSignInRefused(w http.ResponseWriter) {
 // refuseSignIn is block: one attempt refused, never the account. The
 // caller has handed the limiter back (releaseLogin: the credential was
 // right, so it is no failure to count, and nothing completed, so the
-// account's count is not reset) and cleared the pending cookie; nothing
-// is written to the account and no cookie is set. This records the
+// account's count is not reset) and cleared the pending cookie; the
+// only write to the account is the held sign-in (holdSignIn, #107)
+// and no cookie is set. This records the
 // refused row with the signals and user.login_refused, and returns the
 // notice to send once the response is written, nil for none. reason is
 // policy, or why a Decide or the confirm notice failed.

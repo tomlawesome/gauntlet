@@ -1,5 +1,4 @@
-// Copied from mikroview's internal/auth/password.go, unchanged except
-// for the error message prefix ("gauntlet:" in place of "auth:"). The
+// Started as a copy of mikroview's internal/auth/password.go. The
 // design (docs/design.md §1.3) requires identical Argon2id parameters
 // so existing mikroview hashes verify unchanged.
 
@@ -11,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/crypto/argon2"
 
@@ -24,7 +24,8 @@ import (
 // hash string, so changing these later doesn't invalidate existing
 // hashes -- only new ones use the new parameters (VerifyPassword reads
 // memory/time/threads back out of the hash string itself, never from
-// these constants).
+// these constants). An old hash is brought to the new parameters at its
+// account's next successful password sign-in (hashNeedsUpgrade, #153).
 const (
 	argon2Memory  uint32 = 64 * 1024 // KiB
 	argon2Time    uint32 = 3
@@ -67,6 +68,51 @@ const (
 // stays fixed.
 const maxConcurrentHashes = 4
 
+// The floor on a stored hash's cost (issue #152): VerifyPassword refuses
+// a hash with less memory or fewer passes than this, before any hashing,
+// whatever the password. It is the lowest cost this library has ever
+// issued (64 MiB, 3 passes, unchanged since it was copied from
+// mikroview), so no hash gauntlet wrote is below it; only a hash put
+// into the store some other way can be.
+//
+// It is deliberately its own pair of constants, not argon2Memory and
+// argon2Time: raising the cost later must not raise the floor and lock
+// out every account still on the old cost. A hash between the floor and
+// the current cost verifies and is upgraded at its next sign-in
+// (hashNeedsUpgrade, #153); one below the floor is refused, never
+// upgraded, since an upgrade only follows a successful check.
+//
+// Threads are not floored: memory and passes set the cost, and the
+// threads >= 1 and memory >= 8*threads checks stay as they were.
+//
+// Accepted: a refusal for a below-floor hash returns faster than a real
+// check, so its timing differs from a wrong password. Only an account
+// written into the store by hand can show it, and the way back for such
+// an account is an admin reset code.
+const (
+	minVerifyMemory uint32 = 64 * 1024 // KiB
+	minVerifyTime   uint32 = 3
+)
+
+// The current cost must never fall below the floor: a new hash would be
+// refused the moment it was made. Each line fails to compile (constant
+// overflow) if it does.
+const (
+	_ uint32 = argon2Memory - minVerifyMemory
+	_ uint32 = argon2Time - minVerifyTime
+)
+
+// verifyFloor is the floor VerifyPassword applies now: the constants
+// above, except while the cheap cost (internal/hashcost) is on, which
+// only a test binary can do, when it is the cheap cost so the hashes the
+// test made verify.
+func verifyFloor() (memory, iterations uint32) {
+	if hashcost.Cheap() {
+		return hashcost.Memory, hashcost.Time
+	}
+	return minVerifyMemory, minVerifyTime
+}
+
 var hashSlots = make(chan struct{}, maxConcurrentHashes)
 
 func acquireHashSlot() func() {
@@ -79,7 +125,28 @@ func acquireHashSlot() func() {
 // "valid username, wrong password" (does the Argon2id work) and "no
 // such username" (returns immediately) would be distinguishable by
 // response time, leaking which usernames exist.
-var dummyHash = mustHashPassword("not-a-real-password-used-only-for-timing")
+//
+// It is always at the cost HashPassword uses now, so never below the
+// floor: made as the package loads, and remade through the
+// internal/hashcost hook whenever a test switches the cheap cost on or
+// off. Held atomically because a test can switch while other goroutines
+// sign in.
+var dummyHash atomic.Pointer[string]
+
+const dummyPassword = "not-a-real-password-used-only-for-timing"
+
+func init() {
+	remakeDummyHash()
+	hashcost.OnChange(remakeDummyHash)
+}
+
+func remakeDummyHash() {
+	h := mustHashPassword(dummyPassword)
+	dummyHash.Store(&h)
+}
+
+// currentDummyHash is the dummy hash at the current cost.
+func currentDummyHash() string { return *dummyHash.Load() }
 
 // HashPassword returns a self-describing Argon2id hash string
 // ("argon2id$v=<version>$m=<memory>,t=<time>,p=<threads>$<salt>$<hash>",
@@ -101,13 +168,34 @@ func HashPassword(password string) (string, error) {
 }
 
 // newHashCost is the cost HashPassword gives a new hash: the constants
-// above, except in this module's own tests, which switch to a cheap one
-// (internal/hashcost) that no production binary can.
+// above, except in tests that switch to a cheap one (gauntlettest, on
+// internal/hashcost), which no production binary can.
 func newHashCost() (memory, iterations uint32, threads uint8) {
 	if hashcost.Cheap() {
 		return hashcost.Memory, hashcost.Time, hashcost.Threads
 	}
 	return argon2Memory, argon2Time, argon2Threads
+}
+
+// hashNeedsUpgrade reports whether encodedHash was made at a cost other
+// than the one HashPassword uses now, so a sign-in that has just checked
+// the password against it should store a fresh hash (#153). Any
+// difference counts, not only a lower one: the current cost is the one
+// the operator chose, and a hash left at a higher one costs every
+// sign-in more than intended. A malformed hash needs nothing -- it
+// verifies nothing either, so no sign-in reaches the upgrade with one.
+func hashNeedsUpgrade(encodedHash string) bool {
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 5 || parts[0] != "argon2id" {
+		return false
+	}
+	var memory, iterations uint32
+	var threads uint8
+	if _, err := fmt.Sscanf(parts[2], "m=%d,t=%d,p=%d", &memory, &iterations, &threads); err != nil {
+		return false
+	}
+	m, t, p := newHashCost()
+	return memory != m || iterations != t || threads != p
 }
 
 func mustHashPassword(password string) string {
@@ -122,8 +210,9 @@ func mustHashPassword(password string) string {
 // produced by HashPassword), comparing in constant time. A malformed
 // encodedHash is treated as a non-match, never an error -- there's
 // nothing a caller can usefully do differently. So is one whose declared
-// cost or lengths are outside the maxVerify* bounds above: it is refused
-// before any hashing is done.
+// cost or lengths are outside the maxVerify* bounds above, or whose
+// memory or passes are below the floor (minVerify*, or the cheap cost
+// while a test has it on): it is refused before any hashing is done.
 func VerifyPassword(password, encodedHash string) bool {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 5 || parts[0] != "argon2id" {
@@ -142,6 +231,9 @@ func VerifyPassword(password, encodedHash string) bool {
 		iterations < 1 || iterations > maxVerifyTime ||
 		threads < 1 || threads > maxVerifyThreads ||
 		memory < 8*uint32(threads) || memory > maxVerifyMemory {
+		return false
+	}
+	if floorMemory, floorTime := verifyFloor(); memory < floorMemory || iterations < floorTime {
 		return false
 	}
 	if len(parts[3]) > base64.RawStdEncoding.EncodedLen(maxVerifySaltLen) ||

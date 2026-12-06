@@ -277,8 +277,8 @@ func (g *Gate) isExempt(path string) bool {
 // 9110 §15.5.2 requires on every 401 -- see rest.go's own doc comment on
 // why this covers session-cookie paths too, not just bearer-token ones.
 // class is explicit at every call site (invalid-credentials, sign-in-
-// required or step-expired -- the three classes a 401 ever carries),
-// never derived from msg.
+// required, step-expired or password-required -- the four classes a 401
+// ever carries), never derived from msg.
 func writeUnauthorized(w http.ResponseWriter, class problemClass, msg string) {
 	writeUnauthorizedWith(w, class, msg, nil)
 }

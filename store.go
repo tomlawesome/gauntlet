@@ -1903,6 +1903,10 @@ const lastLoginGranularity = time.Hour
 // An account owed a breach check (BreachCheckPending, #43) is checked
 // again here, once the password has verified: see recheckBreach. A hit
 // returns the account with MustChangePassword set.
+//
+// A password hash made at another cost than the current one is replaced
+// with one at the current cost once the password has verified (#153, see
+// passwordSignInOnce); the returned User carries it.
 func (s *Store) Authenticate(username, password string, now time.Time) (*User, error) {
 	u, err := s.authenticate(username, password, now)
 	if err != nil || !u.BreachCheckPending || u.MustChangePassword || s.breachCheck == nil {
@@ -1922,7 +1926,7 @@ func (s *Store) authenticate(username, password string, now time.Time) (*User, e
 
 	s.mu.RLock()
 	id, known := s.byName[usernameKey(username)]
-	hash := dummyHash
+	hash := currentDummyHash()
 	viaResetCode := false
 	if known {
 		u := s.byID[id]
@@ -1945,6 +1949,12 @@ func (s *Store) authenticate(username, password string, now time.Time) (*User, e
 	if h := testHookAuthenticateVerified; h != nil {
 		h()
 	}
+	// The password path finishes in finishPasswordSignIn, which may need
+	// to hash or check again with the lock released (#153); a reset code
+	// is spent below, under the lock.
+	if !viaResetCode {
+		return s.finishPasswordSignIn(id, hash, password, now)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1953,52 +1963,157 @@ func (s *Store) authenticate(username, password string, now time.Time) (*User, e
 	// could have swapped s.byID/s.byName for entirely new maps in the
 	// window since the RUnlock, which would otherwise leave this write
 	// landing on an orphaned copy nothing else references.
+	if _, ok := s.byID[id]; !ok {
+		return nil, ErrInvalidCredentials
+	}
+	// Spending the code is the write that matters here: a spend that
+	// only lands in memory is undone by a restart, and the code is live
+	// again for whoever saw it. Refuse the login rather than honour a
+	// spend nothing recorded. A missed LastLogin on an ordinary password
+	// login costs nothing, so that path (passwordSignInOnce) keeps a
+	// best-effort write. Nothing here is upgraded to the current hash
+	// cost (#153): the code is spent, so its hash is never checked again.
+	//
+	// Whether the code is still live is decided inside the op, against
+	// the document being saved, rather than trusted from the read above:
+	// a second reset in the window between them issues a new code and
+	// must kill this one, a spend that landed first must not be honoured
+	// twice, and on a replay either may have come from another process.
+	var spent User
+	err := s.mutateLocked(func(st *storeState) error {
+		u, ok := st.byID[id]
+		if !ok || !u.resetCodeLive(now) || u.ResetCodeHash != hash {
+			return ErrInvalidCredentials
+		}
+		// Kept, not dropped, until the forced change is made, so the
+		// code cannot become the new password (ResetCodeSpentHash).
+		u.ResetCodeSpentHash = u.ResetCodeHash
+		u.ResetCodeHash = ""
+		u.ResetCodeExpiresAt = time.Time{}
+		u.LastLogin = now
+		spent = *u
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &spent, nil
+}
+
+// errPasswordHashMoved is what passwordSignInOnce returns when the
+// account's stored password hash is no longer the one the password was
+// checked against. finishPasswordSignIn handles it; it never reaches a
+// caller.
+var errPasswordHashMoved = errors.New("gauntlet: the password hash changed while it was being checked")
+
+// finishPasswordSignIn completes a password sign-in whose password has
+// just been checked, unlocked, against hash -- the account's stored
+// password hash when the check began.
+//
+// The password checked must still be the account's: a change or an
+// admin reset that landed while it was being checked ends every session
+// issued before it, and a session issued now from the old password
+// would outlive that (#80). But since #153 a stored hash also moves
+// when a twin sign-in, in this process or another, upgrades it to the
+// current cost: the same password under a fresh salt, which must not
+// refuse the twins. So a moved hash gets one more check of the password
+// against the hash now stored -- a changed password still fails, an
+// upgraded one passes. Once only, never a loop: a hash that moves again
+// during the second check is refused, as every move was before #153,
+// and the user signs in again.
+func (s *Store) finishPasswordSignIn(id, hash, password string, now time.Time) (*User, error) {
+	u, stored, err := s.passwordSignInOnce(id, hash, password, now)
+	if !errors.Is(err, errPasswordHashMoved) {
+		return u, err
+	}
+	// Unlocked, as the first check was: Argon2id under the write lock
+	// would hold up every read and sign-in for its duration.
+	if !VerifyPassword(password, stored) {
+		return nil, ErrInvalidCredentials
+	}
+	u, _, err = s.passwordSignInOnce(id, stored, password, now)
+	if errors.Is(err, errPasswordHashMoved) {
+		return nil, ErrInvalidCredentials
+	}
+	return u, err
+}
+
+// passwordSignInOnce is one attempt at finishing a password sign-in
+// checked against hash: it records LastLogin and returns a copy of the
+// account. When the stored hash is no longer hash it changes nothing
+// and returns errPasswordHashMoved with the hash now stored.
+//
+// A hash made at a cost other than the current one is replaced here
+// with a fresh hash of the same password at the current cost (#153; the
+// upgrade-at-next-sign-in pattern of OWASP's Password Storage Cheat
+// Sheet, PHP's password_needs_rehash): the only moment the plain
+// password is at hand, so the only way an old account ever reaches a
+// raised cost. The hashing runs before the lock is taken -- it is slow,
+// and takes one of the process-wide hash slots. The upgrade is not a
+// password change: no session ends, PasswordChangedAt and the
+// breach-check state stay, and no event is recorded. One that cannot
+// be made -- HashPassword fails, or the save does -- leaves the old
+// hash in place, in memory as well as saved, and the sign-in goes ahead
+// on it; the next sign-in tries again. A right password is never
+// refused over the upgrade.
+//
+// Accepted timing gap: after the cost is raised, a wrong password for
+// an account not yet upgraded is refused a little faster than one for
+// an unknown username, which is checked against dummyHash at the
+// current cost. It closes as accounts sign in; equalising it would cost
+// every sign-in a second hash.
+func (s *Store) passwordSignInOnce(id, hash, password string, now time.Time) (*User, string, error) {
+	upgraded := ""
+	if hashNeedsUpgrade(hash) {
+		h, err := HashPassword(password)
+		if err == nil {
+			upgraded = h
+		} else if s.log != nil {
+			s.log.Warn(fmt.Sprintf("upgrading a password hash to the current cost failed, signing in on the old one: %v", err))
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Re-fetch by id, for the same reason as the reset-code path in
+	// authenticate: a reload may have swapped the maps since the check.
 	u, ok := s.byID[id]
 	if !ok {
-		return nil, ErrInvalidCredentials
+		return nil, "", ErrInvalidCredentials
 	}
-	if viaResetCode {
-		// Spending the code is the write that matters here: a spend
-		// that only lands in memory is undone by a restart, and the
-		// code is live again for whoever saw it. Refuse the login
-		// rather than honour a spend nothing recorded. A missed
-		// LastLogin on an ordinary password login costs nothing, so
-		// that path keeps the best-effort write below.
-		//
-		// Whether the code is still live is decided inside the op,
-		// against the document being saved, rather than trusted from
-		// the read above: a second reset in the window between them
-		// issues a new code and must kill this one, a spend that landed
-		// first must not be honoured twice, and on a replay either may
-		// have come from another process.
-		var spent User
+	if u.PasswordHash != hash {
+		return nil, u.PasswordHash, errPasswordHashMoved
+	}
+	if upgraded != "" {
+		// Saved whatever lastLoginGranularity says, and not best-effort:
+		// an upgrade kept only in memory would look done, so no later
+		// sign-in would try it again, and a restart would lose it. On
+		// any failure memory keeps the old hash, matching what is saved.
 		err := s.mutateLocked(func(st *storeState) error {
 			u, ok := st.byID[id]
-			if !ok || !u.resetCodeLive(now) || u.ResetCodeHash != hash {
+			if !ok || u.PasswordHash != hash {
 				return ErrInvalidCredentials
 			}
-			// Kept, not dropped, until the forced change is made, so the
-			// code cannot become the new password (ResetCodeSpentHash).
-			u.ResetCodeSpentHash = u.ResetCodeHash
-			u.ResetCodeHash = ""
-			u.ResetCodeExpiresAt = time.Time{}
+			u.PasswordHash = upgraded
 			u.LastLogin = now
-			spent = *u
 			return nil
 		})
-		if err != nil {
-			return nil, err
+		if err == nil {
+			cp := *s.byID[id]
+			return &cp, "", nil
 		}
-		return &spent, nil
-	}
-	// The password checked above must still be the account's: a
-	// change or an admin reset that landed while it was being checked,
-	// unlocked, ends every session issued before it, and a session
-	// issued now from the old password would outlive that (#80). The
-	// reset-code branch above compares its own hash for the same
-	// reason.
-	if u.PasswordHash != hash {
-		return nil, ErrInvalidCredentials
+		if s.log != nil && !errors.Is(err, ErrInvalidCredentials) && !errors.Is(err, ErrDocumentRemoved) {
+			s.log.Warn(fmt.Sprintf("upgrading a password hash to the current cost was not saved, signing in on the old one: %v", err))
+		}
+		// Read again: an op refused against another process's document
+		// installed that document (mutateLocked), which may carry its
+		// password change or its own upgrade.
+		if u, ok = s.byID[id]; !ok {
+			return nil, "", ErrInvalidCredentials
+		}
+		if u.PasswordHash != hash {
+			return nil, u.PasswordHash, errPasswordHashMoved
+		}
 	}
 	// Saved only once the saved value is more than lastLoginGranularity
 	// old; otherwise held in memory, where Get and List see it, until
@@ -2008,7 +2123,7 @@ func (s *Store) authenticate(username, password string, now time.Time) (*User, e
 	if now.Sub(s.lastLoginSaved[id]) < lastLoginGranularity {
 		u.LastLogin = now
 		cp := *u
-		return &cp, nil
+		return &cp, "", nil
 	}
 	s.mutateBestEffortLocked(func(st *storeState) error {
 		u, ok := st.byID[id]
@@ -2020,11 +2135,14 @@ func (s *Store) authenticate(username, password string, now time.Time) (*User, e
 	})
 	// Read again: a save that conflicted reloaded another process's
 	// document, which may carry its password change.
-	if u, ok = s.byID[id]; !ok || u.PasswordHash != hash {
-		return nil, ErrInvalidCredentials
+	if u, ok = s.byID[id]; !ok {
+		return nil, "", ErrInvalidCredentials
+	}
+	if u.PasswordHash != hash {
+		return nil, u.PasswordHash, errPasswordHashMoved
 	}
 	cp := *u
-	return &cp, nil
+	return &cp, "", nil
 }
 
 // Get returns a copy of the user with the given ID -- used to resolve a

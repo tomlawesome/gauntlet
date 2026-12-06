@@ -86,6 +86,28 @@ def git_show(ref, path):
     return r.stdout
 
 
+INPUT_RE = re.compile(r"\$\[\[\s*inputs\.([A-Za-z0-9_-]+)\s*\]\]")
+
+
+def load_template(text, inputs):
+    """An included file: a template with a `spec:` header (#157) is two
+    YAML documents, the header and the jobs. GitLab replaces each
+    $[[ inputs.NAME ]] with the include's input before it reads the
+    jobs; an input the include does not give is unsupported here."""
+    docs = list(yaml.load_all(text, Loader=Loader))
+    if len(docs) < 2 or not (isinstance(docs[0], dict) and "spec" in docs[0]):
+        return load_text(text)
+    if len(docs) != 2:
+        raise Unsupported("a template with a spec: header and %d documents" % len(docs))
+    body = text.split("\n---\n", 1)[1]
+
+    def sub(m):
+        if m.group(1) not in inputs:
+            raise Unsupported("template input %s not given by the include" % m.group(1))
+        return str(inputs[m.group(1)])
+    return load_text(INPUT_RE.sub(sub, body))
+
+
 def load_pipeline():
     with open(CI_FILE) as f:
         main = load_text(f.read())
@@ -99,7 +121,7 @@ def load_pipeline():
             raise Unsupported("include other than a pinned %s file: %r" % (INFRA_PROJECT, item))
         files = item["file"] if isinstance(item["file"], list) else [item["file"]]
         for fl in files:
-            merged = deep_merge(merged, load_text(git_show(item["ref"], fl)))
+            merged = deep_merge(merged, load_template(git_show(item["ref"], fl), item.get("inputs") or {}))
     main = {k: v for k, v in main.items() if k != "include"}
     return deep_merge(merged, main)
 
@@ -515,6 +537,23 @@ def renovate_global_config_problems(doc):
     return problems
 
 
+def release_gitlab_lightweight_tag_problems(doc):
+    """#161: release:gitlab makes the v<VERSION> tag lightweight, so it carries
+    no tagger name or email: its `release:` block must not set tag_message."""
+    job = doc.get("release:gitlab")
+    if not isinstance(job, dict):
+        return ["no release:gitlab job"]
+    rel = job.get("release")
+    if not isinstance(rel, dict):
+        return ["release:gitlab has no release: mapping"]
+    problems = []
+    if not rel.get("tag_name"):
+        problems.append("release: has no tag_name")
+    if "tag_message" in rel:
+        problems.append("release: sets tag_message (%r), which makes an annotated tag with a tagger" % rel["tag_message"])
+    return problems
+
+
 def main():
     fails = 0
     try:
@@ -578,6 +617,17 @@ def main():
     name = "(t) renovate sets no RENOVATE_CONFIG_FILE and runs from a fresh mktemp directory (#141 item 2)"
     try:
         problems = renovate_global_config_problems(doc)
+    except Exception as e:
+        problems = ["cannot evaluate: %s" % e]
+    if not problems:
+        print("PASS: " + name)
+        passes += 1
+    else:
+        print("FAIL: %s -- %s" % (name, problems))
+        fails += 1
+    name = "(u) release:gitlab makes a lightweight tag: tag_name set, no tag_message, so no tagger (#161)"
+    try:
+        problems = release_gitlab_lightweight_tag_problems(doc)
     except Exception as e:
         problems = ["cannot evaluate: %s" % e]
     if not problems:

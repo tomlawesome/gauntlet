@@ -150,11 +150,13 @@ type passkeyRegisterBeginRequest struct {
 // caller's own account and answers the W3C creation options the browser
 // hands to navigator.credentials.create().
 //
-// Password-gated through recheckPassword, as TOTP enrolment is (ruling
-// R1 on #20): a factor planted by someone holding only a stolen session
-// cookie would lock the owner out at their next login, hand the planter
-// the recovery codes and end the owner's sessions, and the password is
-// the one thing a cookie does not carry. Checked here rather than at
+// Password-gated through recheckEnrolPassword, as TOTP enrolment is
+// (ruling R1 on #20). It checks a password that is sent, and skips it
+// only inside FirstFactorPasswordWindow (#146). A factor planted by
+// someone holding only a stolen session cookie would lock the owner out
+// at their next login, hand the planter the recovery codes and end the
+// owner's sessions, and the password is the one thing a cookie does not
+// carry. Checked here rather than at
 // finish so a refusal comes before anyone touches their key; finish's
 // sealed cookie is proof that this check passed within five minutes.
 //

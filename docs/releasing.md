@@ -177,10 +177,15 @@ button exists only in `main`'s pipelines. A version that is on `dev` or
    [Settings > CI/CD > Variables](https://gitlab.tomlawson.io/ai/gauntlet/-/settings/ci_cd)
    from the agent-infra README's steps, delete it, and remove that key
    from GitHub's deploy keys: a variable would win over the runner's
-   path, so the job refuses to run while one exists. If the job's log
-   says the key must be a "File-type CI/CD variable" or mentions the
-   `publish` environment, that is the shared template's wording
-   (ai/agent-infra#152): check the runner's `environment` line instead.
+   path. The job refuses a key that came from a File-type variable; one
+   holding any other path names a file the runner does not have, so the
+   job fails. The job's settings (gate commit, remote, release identity,
+   project) are include `inputs:` in `.gitlab-ci.yml`, fixed when the
+   pipeline is built; the job adds no `before_script` (#157). Set
+   [Settings > CI/CD > Variables](https://gitlab.tomlawson.io/ai/gauntlet/-/settings/ci_cd)
+   "Minimum role to use pipeline variables" to **Owner**: that setting,
+   not the job, keeps other people's pipeline variables out of it
+   (ai/agent-infra#197).
 
    During the first switch-over, move every old `pwned-top10k-*`
    release tag on GitHub, `pwned-top10k-current` included, to the first
@@ -565,6 +570,13 @@ whatever is behind. It watches:
 Updates that keep the same first version number (for example 1.4 to
 1.5) arrive together in one merge request; an update that changes it
 (1.x to 2.0) arrives on its own.
+
+An update waits until its release is 3 days old (`renovate.json` says
+why). For an image on Docker Hub the release date comes from Docker
+Hub's list of tags, and Docker Hub refuses to show anyone who is not
+signed in more than the newest 1,000. Renovate would then lose every
+date and hold that image's updates for good, so the `renovate` job
+reads only those 1,000 (`RENOVATE_DOCKER_MAX_PAGES`, #150).
 
 A security fix from the OSV advisory database (a public list of known
 flaws) does not wait for Monday: a second schedule runs Renovate every

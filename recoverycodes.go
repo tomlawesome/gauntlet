@@ -242,7 +242,13 @@ func (s *Store) GenerateRecoveryCodesIfAbsent(userID string, now time.Time) (cod
 //
 // Those checks are up to ten Argon2id comparisons, so they run against a
 // snapshot taken under the read lock, not under the write lock -- same
-// reasoning as Authenticate. The write lock is taken only to spend the
+// reasoning as Authenticate. One try can therefore hold a hash slot
+// (maxConcurrentHashes) ten times over, one after another. That price is
+// kept (#154): the codes are 50 bits, so they are stored like passwords,
+// and a code is only tried after the password, on the same per-account
+// limits as a wrong password (gate's reserveLogin and ReserveRecheck).
+// Cutting it to one comparison would take longer codes, a new stored
+// shape and a migration of every issued set. The write lock is taken only to spend the
 // matched code, and re-checks it first: a concurrent burn of the same
 // code, or a fresh set replacing this one, must win over a match made
 // against the snapshot.

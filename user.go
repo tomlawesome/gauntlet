@@ -196,8 +196,11 @@ type User struct {
 	SignInAllowedUntil time.Time `json:"signInAllowedUntil,omitzero"`
 	// HeldSignIn is the latest sign-in gate's unusual-sign-in policy held
 	// for this account (#107): every credential right, no session issued.
-	// Set by HoldSignIn, replacing any earlier value; cleared wherever
-	// SignInAllowedUntil is, and by AllowNextSignIn. It has no expiry.
+	// Set by HoldSignIn, replacing any earlier value, unless the account
+	// completed a sign-in at or after the hold's time (the newest
+	// KnownBrowsers IssuedAt), which has already answered it (#145);
+	// cleared wherever SignInAllowedUntil is, and by AllowNextSignIn. It
+	// has no expiry.
 	// Shown only by the admin account list. Gauntlet's own field: older
 	// documents lack it and read it as nil.
 	HeldSignIn *HeldSignIn `json:"heldSignIn,omitempty"`

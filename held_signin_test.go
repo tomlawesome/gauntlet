@@ -224,3 +224,55 @@ func TestAccountsDocumentVersion11(t *testing.T) {
 	_, err = OpenStore(m3, Options{})
 	assertNamesBothVersions(t, err, 12, 11)
 }
+
+// A hold written after a completed sign-in must not undo it (#145): the
+// hold's own time is compared with the latest completed sign-in.
+
+func TestHoldSignInOlderThanACompletedSignInIsNotRecorded(t *testing.T) {
+	t1 := heldAt
+	t2 := t1.Add(time.Minute)
+	m := persist.NewMemory()
+	s, id := openLockoutStore(t, m)
+	mustRememberSignIn(t, s, id, "", "GB", nil, t2)
+
+	if err := s.HoldSignIn(id, sampleHold(t1)); err != nil {
+		t.Fatalf("HoldSignIn: %v, want nil", err)
+	}
+	requireNotHeld(t, s, id, "a hold older than the completed sign-in")
+
+	reopened, err := OpenStore(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNotHeld(t, reopened, id, "a reload from disk")
+}
+
+func TestHoldSignInAtTheTimeOfACompletedSignInIsNotRecorded(t *testing.T) {
+	m := persist.NewMemory()
+	s, id := openLockoutStore(t, m)
+	mustRememberSignIn(t, s, id, "", "GB", nil, heldAt)
+
+	if err := s.HoldSignIn(id, sampleHold(heldAt)); err != nil {
+		t.Fatalf("HoldSignIn: %v, want nil", err)
+	}
+	requireNotHeld(t, s, id, "a hold at the completed sign-in's time")
+}
+
+func TestHoldSignInNewerThanACompletedSignInIsRecorded(t *testing.T) {
+	t2 := heldAt
+	t3 := t2.Add(time.Minute)
+	s, id := openLockoutStore(t, persist.NewMemory())
+	mustRememberSignIn(t, s, id, "", "GB", nil, t2)
+	mustHold(t, s, id, sampleHold(t3))
+	requireHeld(t, s, id, sampleHold(t3))
+}
+
+func TestLaterHoldReplacesEarlierOneAfterACompletedSignIn(t *testing.T) {
+	t2 := heldAt
+	s, id := openLockoutStore(t, persist.NewMemory())
+	mustRememberSignIn(t, s, id, "", "GB", nil, t2)
+	mustHold(t, s, id, sampleHold(t2.Add(time.Minute)))
+	later := HeldSignIn{At: t2.Add(time.Hour), Outcome: SignInConfirmSent}
+	mustHold(t, s, id, later)
+	requireHeld(t, s, id, later)
+}

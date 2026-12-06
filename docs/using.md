@@ -474,6 +474,23 @@ g, err := gate.New(gate.Config{ /* ... */ Country: countries.Country}, deps)
   each asks for, and the city-level file needed to spot sign-ins from
   places too far apart to have been reached in the time between them.
 
+## Faster tests
+
+A real password hash costs 64 MiB and three passes, which adds up once
+every test account has a password. Make your tests' hashes cheap from
+`TestMain`:
+
+```go
+func TestMain(m *testing.M) {
+	gauntlettest.UseCheapPasswordHashes(m)
+	os.Exit(m.Run())
+}
+```
+
+It lasts for the whole test process and has no off switch. It panics
+outside a test binary, and a real server refuses any hash below 64 MiB
+and three passes, so a cheap hash cannot reach production (ADR-0020).
+
 ## Runnable examples
 
 Checked examples for `OpenStore`, `NewSessionStore`, `OpenTokenStore`,

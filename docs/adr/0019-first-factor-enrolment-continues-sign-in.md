@@ -73,3 +73,7 @@ This is that ADR, for one door only.
 - birdcage and syenm get the same behaviour when they upgrade; mikroview
   takes it with #1582.
 - ADR-0017 stands for everything else.
+- Status note (#149, 2026-11-30): in decision 4, "nothing on hold" counts
+  a hold that has expired but not yet been cleared as still on hold, so
+  the skip fails closed. The hold is deleted by the next write that
+  starts or confirms an enrolment, not when it runs out.

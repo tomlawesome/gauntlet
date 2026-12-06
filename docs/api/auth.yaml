@@ -3,7 +3,7 @@ info:
   title: gauntlet gate HTTP API
   # Always the VERSION file's value; the release merge request bumps
   # both, and gate/contracttest fails if they differ.
-  version: 0.4.8
+  version: 0.4.9
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -1334,7 +1334,8 @@ paths:
         The password may be left out (absent or empty) for the account's
         first factor within five minutes of the sign-in that verified it
         (#146, ADR-0019; `passwordFresh` on `GET /api/auth/session`): the
-        account holds no live second factor and nothing on hold. Left out
+        account holds no live second factor and nothing on hold (a hold
+        that has run out but not yet been cleared still counts). Left out
         otherwise, the answer is `401` `password-required`, which is not
         counted on the re-check budget. A password that is sent is always
         checked and counted.
@@ -3675,7 +3676,8 @@ components:
             `POST /api/auth/passkeys/register/begin` would start without the
             password right now: the session's sign-in verified the password
             less than five minutes ago (`gate.FirstFactorPasswordWindow`),
-            and nothing is on hold. A frontend may then skip its password
+            and nothing is on hold (a hold that has run out but not yet
+            been cleared still counts). A frontend may then skip its password
             stage; a call that finds the window closed answers `401`
             `password-required`, and the frontend asks for the password.
         mustEnrolPasskey:

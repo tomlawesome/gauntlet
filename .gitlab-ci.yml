@@ -4,7 +4,7 @@
 # Modelled on birdcage's `.gitlab-ci.yml`, but far smaller: gauntlet
 # ships a tag, not an image, so there is no build, image or live-stack
 # e2e stage here -- see docs/testing.md. The `release` stage is a button
-# on a green `main` pipeline that creates the annotated `v<VERSION>` tag
+# on a green `main` pipeline that creates the `v<VERSION>` tag
 # and its GitLab release (#88, docs/releasing.md): a release is cut on
 # `main` only, never on `dev` or `preview` (owner, 2026-10-08).
 #
@@ -65,10 +65,19 @@ include:
   # The publish gate (ai/agent-infra#147, #118): publishes one scanned
   # snapshot commit per release tag. Defined by the template and set up
   # at the `publish-gate` job below. Pinned by commit, as above; move this
-  # ref and PUBLISH_GATE_SHA below together.
+  # ref and the sha input together (`config-check.sh pins` checks they
+  # match). The inputs are fixed when GitLab builds the pipeline: no
+  # pipeline variable can change them (ai/agent-infra#201, #157).
   - project: ai/agent-infra
-    ref: b14e613643ece48b682106abd1964dc0e5417646
+    ref: a5cdd8d584c1e51bac8e3788c136f47e8fdbefea
     file: scripts/publish-gate/ci-template.yml
+    inputs:
+      sha: a5cdd8d584c1e51bac8e3788c136f47e8fdbefea
+      remote: git@github.com:tomlawesome/gauntlet.git
+      # A public release identity (a GitHub no-reply address).
+      author_name: tomlawesome
+      author_email: 76453276+tomlawesome@users.noreply.github.com
+      project: ai/gauntlet
 
 # The snippets need a workflow: block for their !reference lines. Before
 # it, gauntlet had none, so GitLab's default applied: any source creates a
@@ -303,9 +312,10 @@ lint:go:
 # The flake log rule (#109): docs/flakes.md must parse, and a flake with
 # three sightings needs an issue linked from its heading and a line in
 # scripts/quarantine.txt, the same list test:go skips. Also runs
-# config-check.sh (#121): each pinned include ref equals its job's SHA
-# variable, and each secret-holding runner tag is used by its own job
-# alone. Reads only; no Docker, no Go.
+# config-check.sh (#121): each pinned include ref equals the commit its
+# job fetches (publish-gate's sha input, private-details'
+# PRIVATE_DETAILS_SHA; #157), and each secret-holding runner tag is used
+# by its own job alone. Reads only; no Docker, no Go.
 lint:flake-check:
   extends: .dev-landing-check
   stage: lint
@@ -768,7 +778,10 @@ blocklist:publish:
 # request) before anyone can tag it. release:version is the button; it
 # reads the tracked VERSION file and refuses a tag that already exists,
 # so a forgotten bump fails closed. release:gitlab then creates the
-# annotated tag and the release. release-cli acts with the rights of
+# tag and the release. The tag is lightweight (no tag_message): an
+# annotated tag would carry the presser's name and email as its tagger,
+# which the server's private-details check refuses (#161). The tag on
+# GitHub is annotated: publish-gate writes its own. release-cli acts with the rights of
 # whoever pressed the button, and `v*` tags are protected, so only the
 # owner can actually cut one (#17). The tag's own pipeline runs the
 # publish-gate job below, which publishes the release to GitHub.
@@ -836,7 +849,6 @@ release:gitlab:
     - echo "tagging $CI_COMMIT_SHA as $RELEASE_TAG"
   release:
     tag_name: $RELEASE_TAG
-    tag_message: gauntlet $RELEASE_TAG
     ref: $CI_COMMIT_SHA
     name: $RELEASE_TAG
     description: |
@@ -853,39 +865,24 @@ release:gitlab:
 # commit and an annotated tag to GitHub; nothing else is sent. The template
 # supplies the rules (protected `v*` tag only), the environment `publish`
 # (on this Community Edition GitLab it only records deployments: there are
-# no protected environments), the resource group, `cache: []` and
-# `retry: 0`; this block adds the stage, the runner, the pinned image and
-# the project's settings. The deploy key is not a CI/CD variable, which on
-# CE would reach every job in every protected pipeline: it is a file on the
+# no protected environments), the resource group, `cache: []`,
+# `retry: 0`, the image pinned by digest, and the check of its own
+# variables; the include inputs above give the project's settings, and
+# this block adds only the stage and the runner. It must not add a
+# before_script, after_script or hooks: they run before the template
+# resets the job's environment, with every supplied variable still set
+# (the template's header, ai/agent-infra#201). The deploy key is not a
+# CI/CD variable, which on CE would reach every job in every protected pipeline: it is a file on the
 # `gauntlet-publish-gate` runner, protected and locked to this project,
 # whose config sets PUBLISH_GATE_SSH_KEY to its path, sets the image-cache
 # addresses the image name below needs, and mounts the private-details
 # rules the template reads (docs/releasing.md step 6,
-# ADR-0007's one secret per runner). The image is pinned by digest, as
-# private-details' is. A tag pipeline holds this job alone: every other
-# job's rules need a branch, a merge request or a schedule.
+# ADR-0007's one secret per runner). A tag pipeline holds this job alone:
+# every other job's rules need a branch, a merge request or a schedule.
 publish-gate:
   stage: publish
   tags: [gauntlet-publish-gate]
   needs: []
-  # A PUBLISH_GATE_SSH_KEY CI/CD variable would win over the runner's
-  # path and put the key back where every protected pipeline can read
-  # it, and a pipeline variable could move the pinned script, remote,
-  # identity or rules; refuse rather than publish with any of them
-  # (#121). The template defines script only.
-  before_script:
-    - sh scripts/ci/config-check.sh env publish-gate
-  image:
-    name: $CI_IMAGE_CACHE_GHCR/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-    entrypoint: [""]
-  variables:
-    # The script is fetched at exactly this commit, the one the include
-    # above is pinned to.
-    PUBLISH_GATE_SHA: b14e613643ece48b682106abd1964dc0e5417646
-    PUBLISH_REMOTE: git@github.com:tomlawesome/gauntlet.git
-    # A public release identity (a GitHub no-reply address).
-    PUBLISH_AUTHOR_NAME: tomlawesome
-    PUBLISH_AUTHOR_EMAIL: 76453276+tomlawesome@users.noreply.github.com
 
 # ---------------------------------------------------------------------------
 # MAINTENANCE
@@ -981,6 +978,12 @@ renovate:
     RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
     RENOVATE_ONBOARDING: "false"
     RENOVATE_REQUIRE_CONFIG: "optional"
+    # Docker Hub refuses anonymous callers page 11 of an image's tag list
+    # (403). Renovate then drops the release dates it already read and
+    # falls back to a list with none, so the 3-day wait in renovate.json
+    # holds every update of that image for good (#150). Ten pages are the
+    # newest 1,000 tags. Do not raise it: the fault returns with no error.
+    RENOVATE_DOCKER_MAX_PAGES: "10"
     LOG_LEVEL: info
     # Go module versions come from each module's own Git host, never from
     # proxy.golang.org (#63, global rules): the first lookup of a version
