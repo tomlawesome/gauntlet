@@ -18,6 +18,12 @@ import (
 // needs no migration code, only the raised number. None has needed more
 // yet, so there is no migration code.
 //
+// The same number shuts older builds out (#169, ADR-0022 decision 4): a
+// release that fixes a weakness an older build would bring back against
+// the same data raises the accounts and tokens versions, with no change
+// to the format. Not every release: each raise makes going back a
+// restore, and stops writes on replicas still on the older build.
+//
 // Accounts version 2 (#28) added User.SessionsEndedAt; a version-1
 // document reads it as zero, which is what it meant. Version 3 (#44)
 // added User.LoginLockoutCount and User.LoginDisabledAt; an older

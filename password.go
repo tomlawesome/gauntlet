@@ -177,16 +177,31 @@ func newHashCost() (memory, iterations uint32, threads uint8) {
 	return argon2Memory, argon2Time, argon2Threads
 }
 
-// hashNeedsUpgrade reports whether encodedHash was made at a cost other
-// than the one HashPassword uses now, so a sign-in that has just checked
-// the password against it should store a fresh hash (#153). Any
-// difference counts, not only a lower one: the current cost is the one
-// the operator chose, and a hash left at a higher one costs every
-// sign-in more than intended. A malformed hash needs nothing -- it
-// verifies nothing either, so no sign-in reaches the upgrade with one.
+// hashNeedsUpgrade reports whether encodedHash should be replaced by a
+// fresh HashPassword hash at the next successful password sign-in
+// (#153): true for a hash under a registered KDF other than the current
+// one (#167), otherwise whatever that KDF's own check says. A malformed
+// hash or an unknown KDF needs nothing -- it verifies nothing either, so
+// no sign-in reaches the upgrade with one.
 func hashNeedsUpgrade(encodedHash string) bool {
+	name, kdf, ok := passwordKDFFor(encodedHash)
+	if !ok {
+		return false
+	}
+	if name != currentPasswordKDF {
+		return true
+	}
+	return kdf.needsUpgrade(encodedHash)
+}
+
+// argon2idNeedsUpgrade reports whether an Argon2id hash was made at a
+// cost other than the one HashPassword uses now. Any difference counts,
+// not only a lower one: the current cost is the one the operator chose,
+// and a hash left at a higher one costs every sign-in more than
+// intended.
+func argon2idNeedsUpgrade(encodedHash string) bool {
 	parts := strings.Split(encodedHash, "$")
-	if len(parts) != 5 || parts[0] != "argon2id" {
+	if len(parts) != 5 {
 		return false
 	}
 	var memory, iterations uint32
@@ -207,15 +222,26 @@ func mustHashPassword(password string) string {
 }
 
 // VerifyPassword reports whether password matches encodedHash (as
-// produced by HashPassword), comparing in constant time. A malformed
-// encodedHash is treated as a non-match, never an error -- there's
-// nothing a caller can usefully do differently. So is one whose declared
+// produced by HashPassword), comparing in constant time. The name before
+// the first "$" picks the KDF from the table (passwordkdf.go, #167); an
+// unknown name is a non-match. A malformed encodedHash is treated as a
+// non-match, never an error -- there's nothing a caller can usefully do
+// differently.
+func VerifyPassword(password, encodedHash string) bool {
+	_, kdf, ok := passwordKDFFor(encodedHash)
+	if !ok {
+		return false
+	}
+	return kdf.verify(password, encodedHash)
+}
+
+// verifyArgon2id is the Argon2id entry's verify. A hash whose declared
 // cost or lengths are outside the maxVerify* bounds above, or whose
 // memory or passes are below the floor (minVerify*, or the cheap cost
-// while a test has it on): it is refused before any hashing is done.
-func VerifyPassword(password, encodedHash string) bool {
+// while a test has it on), is refused before any hashing is done.
+func verifyArgon2id(password, encodedHash string) bool {
 	parts := strings.Split(encodedHash, "$")
-	if len(parts) != 5 || parts[0] != "argon2id" {
+	if len(parts) != 5 {
 		return false
 	}
 	var version int

@@ -12,10 +12,17 @@ sighting; a third sighting of the same check gets an issue.
   (job 30721) passed. Cause is the shared `light` runner's disk, not
   this project.
 
-## oidc: TestHTTPTimeoutBoundsAHungProvider
-
-- 2026-11-25 · ce79579 (local, whole suite) · `go test ./... -count=1`, oidc · `New` failed discovery against the test's own fake provider with `context deadline exceeded`: the test's 100 ms `HTTPTimeout` also bounds discovery, which ran slowly while the rest of the suite was running. Three separate re-runs of the test passed.
-
 ## test:go: module download
 
 - 2026-12-01 · c7fe112 · pipeline 6179, job 74751, `test:go` · module download failed with "unexpected EOF"; passed on retry.
+
+## lint:trivy and lint:secrets: runner cache and vulnerability-DB mirror unreachable (host)
+
+Issue: #163.
+
+- 2026-12-06 · b3e8660-based back-merge (!189) · pipeline 6597, jobs 79265 and 79267 (and retries 79337, 79338), `lint:trivy` and `lint:secrets` · `Failed to extract cache`; trivy's DB download from the mirror failed; the secret scan rebuilt its tool without the cache and hit the 5-minute timeout. A retry the next morning passed.
+- 2026-12-07 · 90a156d (!195) · pipeline 6751, `lint:trivy` and `lint:secrets` · the same: trivy-db download `context deadline exceeded`; the secret scan hit the 5-minute timeout.
+
+## Any job: runner could not reach GitLab to fetch the code (host)
+
+- 2026-12-11 · ddac416 (!196) · pipeline 7180, job 85140, `lint:shellcheck` · `fatal: unable to access ... Could not connect to server` at the source fetch; passed on retry (job 85144).

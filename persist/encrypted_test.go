@@ -154,14 +154,12 @@ func TestEncryptedDocumentUnderAnotherLabelFailsToOpen(t *testing.T) {
 	}
 }
 
-// Every way the stored envelope can be damaged is refused, and none of
-// them is mistaken for a plaintext document to migrate -- even with
-// MigratePlaintext on, damaged ciphertext must never be sealed over as
-// if it were the document.
-func TestEncryptedTamperedEnvelopeFailsToOpenAndIsNeverMigrated(t *testing.T) {
+// Every way the stored envelope can be damaged is refused, and the
+// damaged document is never sealed over as if it were the document.
+func TestEncryptedTamperedEnvelopeFailsToOpenAndIsNeverRewritten(t *testing.T) {
 	ctx := context.Background()
-	for _, migrate := range []bool{false, true} {
-		b, inner := encryptedMemory(t, 0x01, EncryptOptions{MigratePlaintext: migrate})
+	{
+		b, inner := encryptedMemory(t, 0x01, EncryptOptions{})
 		if _, err := b.Save(ctx, []byte(`{"n":1}`), 0); err != nil {
 			t.Fatal(err)
 		}
@@ -192,17 +190,17 @@ func TestEncryptedTamperedEnvelopeFailsToOpenAndIsNeverMigrated(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := b.Load(ctx); err == nil {
-				t.Errorf("migrate=%v: Load of a %s succeeded, want a failure", migrate, name)
+				t.Errorf("Load of a %s succeeded, want a failure", name)
 			}
 			after, _ := inner.Load(ctx)
 			if !bytes.Equal(after.Payload, raw) {
-				t.Errorf("migrate=%v: Load of a %s rewrote the stored document; damaged ciphertext must never be sealed over", migrate, name)
+				t.Errorf("Load of a %s rewrote the stored document; damaged ciphertext must never be sealed over", name)
 			}
 		}
 	}
 }
 
-// By default a plaintext document in the inner backend is refused like
+// A plaintext document in the inner backend is refused like
 // any other document that is not the wrapper's own ciphertext: anyone
 // who can write the backend could otherwise replace the sealed
 // document with one of their own and have it accepted.
@@ -218,11 +216,11 @@ func TestEncryptedPlaintextDocumentIsRefusedByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := b.Load(ctx); err == nil {
-		t.Fatal("Load of a plaintext document succeeded without MigratePlaintext, want a refusal")
+		t.Fatal("Load of a plaintext document succeeded, want a refusal")
 	}
 	after, _ := inner.Load(ctx)
 	if !bytes.Equal(after.Payload, plaintext) {
-		t.Error("a refused plaintext document was rewritten; without MigratePlaintext nothing may be written")
+		t.Error("a refused plaintext document was rewritten; nothing may be written")
 	}
 
 	// Through Open it is the same fail-closed *StartupError a wrong key
@@ -235,111 +233,6 @@ func TestEncryptedPlaintextDocumentIsRefusedByDefault(t *testing.T) {
 	}
 	if decodeCalled {
 		t.Error("decode was called against a document that was refused")
-	}
-}
-
-// With MigratePlaintext on, the first Load seals the document in place:
-// the inner backend holds ciphertext from then on, the version moves
-// to the sealed document's, and the plaintext comes back unchanged.
-func TestEncryptedMigratePlaintextSealsInPlaceOnFirstLoad(t *testing.T) {
-	ctx := context.Background()
-	inner := NewMemory()
-	plaintext := []byte("{\n  \"version\": 3,\n  \"users\": [{\"username\": \"kit\", \"totpSecret\": \"JBSWY3DPEHPK3PXP\"}]\n}")
-	v0, err := inner.Save(ctx, plaintext, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := Encrypt(inner, testKey(0x01), EncryptOptions{Label: "accounts", MigratePlaintext: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	snap, err := b.Load(ctx)
-	if err != nil {
-		t.Fatalf("Load of a plaintext document with MigratePlaintext: %v", err)
-	}
-	if !bytes.Equal(snap.Payload, plaintext) {
-		t.Errorf("Load = %q, want the plaintext unchanged", snap.Payload)
-	}
-	if snap.Version == v0 {
-		t.Error("Load returned the plaintext document's version, want the sealed document's, which a later Save must expect")
-	}
-
-	stored, _ := inner.Load(ctx)
-	if bytes.Contains(stored.Payload, []byte("JBSWY3DPEHPK3PXP")) {
-		t.Error("the inner backend still holds the TOTP secret in the clear after the first Load")
-	}
-	if stored.Version != snap.Version {
-		t.Errorf("Load returned version %d, inner backend holds %d", snap.Version, stored.Version)
-	}
-
-	// The returned version is usable: a Save with it is not a conflict,
-	// and a second Load opens the sealed document without migrating.
-	if _, err := b.Save(ctx, []byte(`{"version":3,"users":[]}`), snap.Version); err != nil {
-		t.Errorf("Save with the version Load returned: %v", err)
-	}
-	if snap, err := b.Load(ctx); err != nil || string(snap.Payload) != `{"version":3,"users":[]}` {
-		t.Errorf("second Load = (%q, %v)", snap.Payload, err)
-	}
-
-	// A sealed document is unaffected by the option, so leaving it on
-	// costs nothing once the upgrade has happened.
-	strict, _ := Encrypt(inner, testKey(0x01), EncryptOptions{Label: "accounts"})
-	if _, err := strict.Load(ctx); err != nil {
-		t.Errorf("Load of the migrated document without MigratePlaintext: %v", err)
-	}
-}
-
-// Two processes upgrading the same plaintext document at once: the
-// second one's in-place save conflicts, and it loads what the first
-// wrote instead of failing or writing over it.
-func TestEncryptedMigratePlaintextLoadsTheOtherWriterOnConflict(t *testing.T) {
-	ctx := context.Background()
-	inner := NewMemory()
-	plaintext := []byte(`{"version":3,"users":[]}`)
-	v0, err := inner.Save(ctx, plaintext, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, _ := Encrypt(inner, testKey(0x01), EncryptOptions{Label: "accounts"})
-	racing := &saveInterposer{Memory: inner, before: func() {
-		// The other process seals the document first.
-		if _, err := other.Save(ctx, []byte(`{"version":3,"users":[],"by":"other"}`), v0); err != nil {
-			t.Fatal(err)
-		}
-	}}
-	b, err := Encrypt(racing, testKey(0x01), EncryptOptions{Label: "accounts", MigratePlaintext: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap, err := b.Load(ctx)
-	if err != nil {
-		t.Fatalf("Load whose in-place seal conflicted: %v", err)
-	}
-	if string(snap.Payload) != `{"version":3,"users":[],"by":"other"}` {
-		t.Errorf("Load = %q, want the document the other writer sealed", snap.Payload)
-	}
-	if racing.saves != 1 {
-		t.Errorf("the migrating Load wrote %d times, want 1 (the refused in-place seal)", racing.saves)
-	}
-}
-
-// An in-place seal that fails for any reason other than a conflict is
-// an error, not a silent fall-through to plaintext: the option promises
-// the document is sealed once Load returns.
-func TestEncryptedMigratePlaintextReportsAFailedSeal(t *testing.T) {
-	ctx := context.Background()
-	inner := NewMemory()
-	if _, err := inner.Save(ctx, []byte(`{"version":3,"users":[]}`), 0); err != nil {
-		t.Fatal(err)
-	}
-	broken := &saveInterposer{Memory: inner, err: errors.New("disk on fire")}
-	b, err := Encrypt(broken, testKey(0x01), EncryptOptions{Label: "accounts", MigratePlaintext: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.Load(ctx); err == nil || !strings.Contains(err.Error(), "disk on fire") {
-		t.Fatalf("Load = %v, want the save's own error", err)
 	}
 }
 
@@ -420,26 +313,6 @@ func TestEncryptedDescribeCloseAndAtRest(t *testing.T) {
 	if !fileBacked.ProtectedAtRest() {
 		t.Error("EncryptedFileBackend.ProtectedAtRest() = false")
 	}
-}
-
-// saveInterposer is Memory with a hook before each Save, for racing
-// another writer in, and an optional error in place of the save.
-type saveInterposer struct {
-	*Memory
-	before func()
-	err    error
-	saves  int
-}
-
-func (s *saveInterposer) Save(ctx context.Context, payload []byte, expect int64) (int64, error) {
-	s.saves++
-	if s.before != nil {
-		s.before()
-	}
-	if s.err != nil {
-		return 0, s.err
-	}
-	return s.Memory.Save(ctx, payload, expect)
 }
 
 // noVersionBackend hides Memory's Version method, standing in for a

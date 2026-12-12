@@ -53,8 +53,9 @@ gauntlet leaves three things to the application:
   sign-in history saves in the background within a minute. It saves through a `persist.Backend` the
   application writes over its own storage: a file, a database row.
   `persist.Encrypt` encrypts the data before the backend sees it;
-  `OpenStore` (accounts) and `OpenSignInHistory` refuse a backend that
-  would save their data unencrypted. Two
+  `OpenStore` (accounts), `OpenTokenStore` and `OpenSignInHistory`
+  refuse a backend that would save their data unencrypted, and an
+  unencrypted document is never accepted (#168). Two
   backends ship:
   `persist.NewEncryptedFileBackend` for a single file, and
   `persist.NewMemory()` for tests.

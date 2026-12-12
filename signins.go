@@ -93,12 +93,6 @@ type SignInHistoryOptions struct {
 	// means DefaultMaxSignInRows, and more than MaxSignInRows, or a
 	// negative number, is refused.
 	MaxRows int
-	// AllowPlaintextAtRest accepts a backend that stores the document
-	// in the clear (see ErrPlaintextAtRest): every row carries a client
-	// address and browser, so the default is to refuse one, as for the
-	// accounts store. Memory, the encrypting backends and a nil backend
-	// need no permission.
-	AllowPlaintextAtRest bool
 }
 
 // SignInRow is one row of the history: one attempt, or several alike
@@ -317,7 +311,7 @@ type SignInHistory struct {
 type plaintextSignInsError struct{}
 
 func (plaintextSignInsError) Error() string {
-	return "gauntlet: the sign-in history backend stores the document in the clear, every attempt's address and browser included -- wrap it in persist.Encrypt (label \"signins\"), or set SignInHistoryOptions.AllowPlaintextAtRest to accept that"
+	return "gauntlet: the sign-in history backend stores the document in the clear, every attempt's address and browser included -- wrap it in persist.Encrypt (label \"signins\")"
 }
 
 func (plaintextSignInsError) Is(target error) bool { return target == ErrPlaintextAtRest }
@@ -330,8 +324,8 @@ func (plaintextSignInsError) Is(target error) bool { return target == ErrPlainte
 // The same open rules as OpenStore: a document that exists but cannot
 // be read or parsed is refused (persist.Open), as are one sealed by
 // persist.Encrypt reaching here unwrapped, one newer than this build
-// reads, and -- unless opts.AllowPlaintextAtRest -- a backend that
-// stores plaintext (ErrPlaintextAtRest). A document holding more rows
+// reads, and a backend that stores plaintext (ErrPlaintextAtRest:
+// every row carries a client address and browser). A document holding more rows
 // than MaxRows is cut to the newest MaxRows in memory, and saved so at
 // the next save.
 func OpenSignInHistory(b persist.Backend, opts SignInHistoryOptions) (*SignInHistory, error) {
@@ -342,7 +336,7 @@ func OpenSignInHistory(b persist.Backend, opts SignInHistoryOptions) (*SignInHis
 	if maxRows < 0 || maxRows > MaxSignInRows {
 		return nil, fmt.Errorf("gauntlet: SignInHistoryOptions.MaxRows is %d; it must be between 1 and %d (0 for the default, %d)", opts.MaxRows, MaxSignInRows, DefaultMaxSignInRows)
 	}
-	if b != nil && !opts.AllowPlaintextAtRest && !protectedAtRest(b) {
+	if b != nil && !protectedAtRest(b) {
 		return nil, plaintextSignInsError{}
 	}
 	h := &SignInHistory{

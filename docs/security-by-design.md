@@ -69,7 +69,10 @@ Gauntlet decides how a document is authenticated once opened; the
 and how it is mounted. Gauntlet never reads a key file itself. Since #50
 ([ADR-0005](adr/0005-encryption-at-rest-on-every-backend.md)) the accounts
 store refuses to open over a backend that would hold the document in the
-clear, unless the application sets `Options.AllowPlaintextAtRest`.
+clear. Since #168 the token store and the sign-in history do too, and no
+option turns this off. An unencrypted document under `persist.Encrypt` is
+refused as a tampered one is: anyone who can write the storage could
+otherwise plant a document of their own.
 TOTP (the six-digit code an authenticator app shows) needs each app's
 secret stored in a form gauntlet can read back, so it cannot be hashed
 the way a password is; encrypting the whole document is the only way a
@@ -80,6 +83,24 @@ accounts outside the UI is the application's own command-line tool
 (mikroview's `-recover-admin-account` and equivalents). The file is
 encrypted with a built-in tamper check, so any change breaks it:
 gauntlet then refuses to open the file, and nobody can sign in.
+
+**Old copies and old builds (#169,
+[ADR-0022](adr/0022-old-builds-and-old-copies.md)).** Two actors
+matter: the storage writer, who can write, replace and delete the
+stored documents but has no key; and the key holder, which includes any
+build of gauntlet started with the key.
+
+| Threat | Who | Answer |
+|---|---|---|
+| Put back an older copy while the service runs | storage writer | Refused since #59 (the save number) |
+| Put back a version 1 copy, then wait for a restart | storage writer | Refused once the application sets the seal-version floor (`Keyring.RequireSealVersion(2)`, `persist.ErrSealTooOld`) |
+| Put back an older version 2 copy under a key still held, then wait for a restart | storage writer | **Not refused.** It is the same act as a restore. Changing the key is the cut-off |
+| Put back a copy sealed under a dropped key | storage writer | Refused (`persist.ErrUnknownKey`, or "did not decrypt" for version 1) |
+| Plant an unencrypted document | storage writer | Refused, always (#168) |
+| Copy another store's document in, or change the envelope header | storage writer | Refused: the label and the whole header are authenticated |
+| Run an older build against the current data | whoever picks the image | Builds before #167 refuse version 2 and never write over it. Later: a release that fixes such a weakness raises the document version |
+| Delete a document, so the next start is a first run | storage writer | **Not refused.** The setup code (ADR-0003) is the guard |
+| Write anything, sealed properly | key holder | **Cannot be refused.** Holding the key is being the application |
 
 Whoever holds the host the store lives on, and the key that opens it, is
 the operator. Encryption defends the data at rest against a copied
@@ -370,7 +391,7 @@ post-quantum migration) starts from a list rather than a search:
 | Escape code (#66) | 80 bits (the setup code's generator), only its SHA-256 kept, inside a sealed ticket cookie bound to the refused browser; constant-time compare; single use; 15 minutes; dies with the process | `escapecode.go`, `gate/escapelogin.go` |
 | TOTP | HMAC-SHA1 over a 160-bit secret, 30 s step, 6 digits (RFC 6238; SHA-1 inside HMAC is approved by SP 800-131A) | `totp.go:47-64`, `:215-219` |
 | Sealed cookies (OIDC flow, pending login, confirm and escape tickets, passkey ceremonies) | AES-256-GCM, 32-byte key from `crypto/rand` per process and per codec, 96-bit random nonce per value, strict base64url | `oidc/state.go`, `gate/pendinglogin.go`, `gate/confirmlogin.go`, `gate/escapelogin.go`, `passkey/seal.go` |
-| Sealed accounts and tokens documents, on every backend (#50) | Encrypted with AES-256-GCM. A fresh key is derived for every save from the application's key (at least 32 bytes) and a random 16-byte salt (HKDF-SHA256), so no two saves share a key; 96-bit random nonce. The document is tied to its store's name (passed as AAD, the "additional authenticated data" that must match when it is opened: `EncryptOptions.Label`, or the file's path for `EncryptedFileBackend`), so a copy put in another store will not open. The sealed document starts with a fixed marker and a version number, and is carried as `{"sealed": "<base64>"}` through a database backend | `persist/seal.go`, `persist/encrypted.go` |
+| Sealed accounts and tokens documents, on every backend (#50) | Encrypted with AES-256-GCM. A fresh key is derived for every save from the application's key (at least 32 bytes) and a random 16-byte salt (HKDF-SHA256), so no two saves share a key; 96-bit random nonce. The document is tied to its store's name (passed as AAD, the "additional authenticated data" that must match when it is opened: `EncryptOptions.Label`, or the file's path for `EncryptedFileBackend`), so a copy put in another store will not open. The sealed document starts with a fixed marker, a version number, an algorithm number and the id of the key that sealed it (#167, ADR-0021); all of these are authenticated together with the store's name, and a version, algorithm or key this build does not have is refused by name. Mikroview's version 1 is still read, never written. It is carried as `{"sealed": "<base64>"}` through a database backend | `persist/seal.go`, `persist/keyring.go`, `persist/encrypted.go` |
 | Random values | `crypto/rand`: session and account ids 128 bits, token values 128 bits, TOTP secrets 160 bits, reset, setup, unlock and escape codes 80 bits, recovery codes 50 bits, OIDC `state`/`nonce` 256 bits, WebAuthn challenge 256 bits | `id.go`, `totp.go`, `resetcode.go`, `setupcode.go`, `unlockcode.go`, `escapecode.go`, `recoverycodes.go`, `oidc/state.go`, go-webauthn |
 | Signature verification | ID tokens RS256/ES256/PS256 (go-oidc); WebAuthn assertions, library default COSE algorithms (go-webauthn v0.18.2) | `oidc/oidc.go:211`, `passkey/ceremony.go` |
 
@@ -382,34 +403,16 @@ secret is the one long-lived symmetric key gauntlet stores; it is
 sealed under the document key on every backend, and `OpenStore`
 refuses a backend that would hold it in the clear (13.3.1 below, #50).
 
-**Changing the document key.** Take care: a document sealed under a key
-the application no longer has cannot be opened. Every account, TOTP
-secret and token in it is lost, and nobody can sign in. So:
-
-1. Stop the application, so nothing writes while the key changes.
-2. Keep the old key file. Make the new key: at least 32 bytes from a
-   secure random source.
-3. For each store sealed under that key (accounts, tokens, and the
-   sign-in history if the application keeps one), read the document
-   with the old key and write it back with the new one, calling `Save`
-   with the version number that `Load` returned, so it fails if something
-   else changed the document in between. Gauntlet ships no tool for
-   this; it is a few lines of Go in the application. How depends on
-   the backend:
-   - **The file backend** (`persist.NewEncryptedFileBackend`): `Load`
-     through `NewEncryptedFileBackend(path, oldKey)`, then `Save`
-     through `NewEncryptedFileBackend(path, newKey)`. The file is tied
-     to its path, so give both the same path, written exactly as the
-     application gives it. Do not use `persist.Encrypt` here: it binds the
-     document to a `Label`, not the file's path, so the file backend would
-     refuse it.
-   - **Your own backend** (`persist.Encrypt`): `Load` through
-     `persist.Encrypt(backend, oldKey, opts)`, then `Save` through
-     `persist.Encrypt(backend, newKey, opts)`, with the same backend and
-     the same `Label`.
-4. Start the application with the new key and check that someone can
-   sign in. Only then delete the old key: until that check passes, it
-   is the only way back.
+**Changing the document key.** The stores open under a
+`persist.Keyring`: one current key that seals every save, and
+read-only keys that only open (#167, ADR-0021). Each sealed document
+names its key by an id derived from the key, so a document is never
+tried under the wrong one. Rotation needs no downtime: add the new key
+as read-only everywhere, make it current, call `Reseal` on each store
+until every one returns false, then drop the old key. The steps are in
+`docs/using.md` ("Changing the key"). A document sealed under a key the
+application no longer has cannot be opened, and a backup needs the key
+it was sealed under, so keep a retired key as long as its backups.
 
 | Req | Level | Status | Evidence |
 |---|---|---|---|
@@ -538,7 +541,7 @@ store, keep and protect:
 | 2.4.1 anti-automation | 2 | Met | Limiter on login, factor, setup code and re-checks; a cap on how many Argon2id password hashes run at once (`password.go:69`, `:116-121`) |
 | 4.1.1 `Content-Type` with charset | 1 | Met | `application/json; charset=utf-8` on every successful JSON response (`writeJSON`, `gate/httpjson.go:97`, #46). Error bodies are `application/problem+json` with no charset parameter, because RFC 9457 defines none; JSON is always UTF-8 (RFC 8259), so the character set is still fixed (`gate/httpjson.go:242`) |
 | 4.1.3 proxy headers not user-overridable | 2 | App | `gate.Config.ClientIP` is the application's trusted-proxy policy (`docs/design.md` §1.7) |
-| 13.3.1 secrets management | 2 | Met | The accounts document -- TOTP seeds and passkey public keys inside it -- is sealed by `persist.Encrypt` before any backend stores it, and `OpenStore` refuses a backend that stores plaintext unless the application sets `AllowPlaintextAtRest` (#50, ADR-0005); the key is the application's secret, never the document's. See 800-63B §3.1.4.2 |
+| 13.3.1 secrets management | 2 | Met | The accounts document -- TOTP seeds and passkey public keys inside it -- is sealed by `persist.Encrypt` before any backend stores it, and `OpenStore` refuses a backend that stores plaintext, with no option to accept one (#50, ADR-0005, #168); the key is the application's secret, never the document's. See 800-63B §3.1.4.2 |
 | 14.2.1 no secrets in URLs | 1 | Met | Bearer token read from the header only (RFC 6750 section above); the OIDC code is consumed once from the callback query, as the protocol requires |
 | 14.3.2 `Cache-Control: no-store` | 2 | Met | Set on every JSON response, error bodies included (`writeJSON`, `gate/httpjson.go:84`; `writeProblem`, `:242`; #46) |
 | 15.1.2 dependency inventory | 2 | Met | `go.sum`, `supply-chain/licence-policy.yml`, `govulncheck` in CI |

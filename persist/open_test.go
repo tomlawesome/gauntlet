@@ -205,3 +205,17 @@ func TestOpenSuccessfulDecodePassesThroughTheVersion(t *testing.T) {
 		t.Errorf("decode saw %q", decoded)
 	}
 }
+
+type refusedBackendCause struct{}
+
+func (refusedBackendCause) Error() string        { return "the backend is refused" }
+func (refusedBackendCause) RefusesBackend() bool { return true }
+
+// A cause that refuses the backend before anything is read gives its own
+// message, not the advice to restore a backup (#168).
+func TestStartupErrorForARefusedBackendGivesTheCausesMessage(t *testing.T) {
+	e := &StartupError{Store: "the test store", Location: "memory store", Err: refusedBackendCause{}}
+	if got, want := e.Error(), "the backend is refused (memory store)"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}

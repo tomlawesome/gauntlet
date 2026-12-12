@@ -371,7 +371,9 @@ func TestVerifyIDTokenRejectsEmptySubject(t *testing.T) {
 // oidc.ClientContext) actually takes effect end to end, not just that the
 // client field gets set -- a provider that never responds to the token
 // request must fail within the configured timeout, not hang the caller
-// indefinitely.
+// indefinitely. The margin is wide (1 s timeout, 10 s give-up) because the
+// same timeout also bounds discovery, which is slow under -race on a loaded
+// runner (#166).
 func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
 	fp := testutil.NewFakeProvider(t)
 	fp.NextIDToken = fp.SignRS256(t, fp.DefaultClaims("test-client", "nonce-1")) // never actually reached; just avoids an unrelated t.Fatal-from-goroutine if the hang doesn't block as expected
@@ -384,7 +386,7 @@ func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		RedirectURL:  "https://gauntlet.example/api/auth/oidc/callback",
-		HTTPTimeout:  100 * time.Millisecond,
+		HTTPTimeout:  time.Second,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -401,7 +403,7 @@ func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
 		if err == nil {
 			t.Fatal("Exchange against a hung /token endpoint returned no error")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Exchange did not respect HTTPTimeout -- still blocked well past it")
 	}
 }

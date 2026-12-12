@@ -9,8 +9,10 @@
     "Not watched, on purpose: golang.org/x/exp/cmd/apidiff, pinned by pseudo-version in scripts/apidiff.sh (CI-only, approved at that pin, owner 2026-09-30, AGENTS.md). golang.org/x/exp has no releases, only commits, and no manager here can rewrite a Go pseudo-version, so this file names it instead of pretending to cover it. It never ships: it only reads gauntlet's exported API in lint:apidiff. Bump it by hand when lint:apidiff fails to load the module under a new Go release, and look at it in each version's release audit.",
     "The dependency dashboard is off, as on orbit (owner, 2026-09-08): a bot-written issue that never reaches a done state and is stale between runs.",
     "This file is repository config only: Renovate finds it on dev, the default branch. The renovate job does not read it as global config, so options only global config may set, such as allowedCommands, have no effect here (#141).",
-    "Releases wait 3 days (minimumReleaseAge): the owner's rule is the newest release at least 3 days old, so a bad or hijacked release has time to be caught and pulled first (owner, 2026-11-19; #141). Security fixes do not wait: Renovate's vulnerability updates clear the wait by default, and nothing here sets one for them."
+    "Releases wait 3 days (minimumReleaseAge): the owner's rule is the newest release at least 3 days old, so a bad or hijacked release has time to be caught and pulled first (owner, 2026-11-19; #141). Security fixes do not wait: Renovate's vulnerability updates clear the wait by default, and nothing here sets one for them.",
+    "Commits are authored as gauntlet-renovate at a .invalid address (gitAuthor): Renovate's built-in default identity carries an ordinary email address, which the server's private-details check refuses, so its pushes failed (2026-12-07, #143). The .invalid domain is reserved (RFC 2606) and allowed by the shared rules; syenm uses the same pattern."
   ],
+  "gitAuthor": "gauntlet-renovate <gauntlet-renovate@gauntlet-renovate.invalid>",
   "timezone": "Europe/London",
   "schedule": [
     "after 5:00am and before 6:15am on monday"

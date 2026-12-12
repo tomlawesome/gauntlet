@@ -12,16 +12,16 @@ import "context"
 // This is gauntlet's only file backend (docs/security-by-design.md):
 // there is no unencrypted mode to fall back to, and the plain
 // single-file mechanics live in the unexported fileBackend this type
-// wraps. It writes mikroview's binary envelope, not the text one
-// Encrypt writes (see seal.go), so a file mikroview's own
-// internal/persist.EncryptedFileBackend wrote opens here byte-for-byte
-// and vice versa (#18). It never migrates a plaintext file: gauntlet
-// has never written one.
+// wraps. It writes the binary envelope, not the text one Encrypt writes
+// (see seal.go). It reads a file mikroview's own
+// internal/persist.EncryptedFileBackend wrote (version 1, #18), but
+// since #167 it writes version 2, which mikroview does not read: a file
+// gauntlet has rewritten no longer opens in mikroview. It never
+// migrates a plaintext file: gauntlet has never written one.
 //
 // Ported from mikroview's internal/persist.EncryptedFileBackend (#853
-// there, #18 here), which wraps the same key type's Seal/Open
-// (internal/retention). This type takes the raw key bytes directly
-// instead: reading a key file, or deciding a store has no key and
+// there, #18 here). This type takes raw key bytes, or a Keyring,
+// directly: reading a key file, or deciding a store has no key and
 // therefore no persistence, stays the calling application's job
 // (docs/design.md §1.7). Since #50 it is a thin shape over Encrypted,
 // kept as its own type so existing callers and apidiff see no change.
@@ -30,12 +30,20 @@ type EncryptedFileBackend struct {
 }
 
 // NewEncryptedFileBackend wraps the file at path so every read decrypts
-// and every write encrypts under key. It refuses an empty path, and a
-// key shorter than MinKeyBytes rather than derive a weaker cipher key
-// from it, and copies key so the caller may reuse or clear its own slice
+// and every write encrypts under key: NewEncryptedFileBackendWithKeys
+// with a keyring of that one key. It refuses an empty path, and a key
+// shorter than MinKeyBytes rather than derive a weaker cipher key from
+// it, and copies key so the caller may reuse or clear its own slice
 // afterwards.
 func NewEncryptedFileBackend(path string, key []byte) (*EncryptedFileBackend, error) {
 	return newEncryptedFileBackendForPath(path, path, key)
+}
+
+// NewEncryptedFileBackendWithKeys wraps the file at path so every read
+// opens under any key in keys and every write seals under its current
+// key (#167). It refuses an empty path and a nil keyring.
+func NewEncryptedFileBackendWithKeys(path string, keys *Keyring) (*EncryptedFileBackend, error) {
+	return newEncryptedFileBackendWithRing(path, path, keys)
 }
 
 // newEncryptedFileBackendForPath is NewEncryptedFileBackend with the
@@ -52,7 +60,18 @@ func newEncryptedFileBackendForPath(realPath, logicalPath string, key []byte) (*
 	if realPath == "" {
 		return nil, errNoPath
 	}
-	enc, err := newEncrypted(newFileBackend(realPath), key, []byte(logicalPath), true, false)
+	keys, err := NewKeyring(key)
+	if err != nil {
+		return nil, err
+	}
+	return newEncryptedFileBackendWithRing(realPath, logicalPath, keys)
+}
+
+func newEncryptedFileBackendWithRing(realPath, logicalPath string, keys *Keyring) (*EncryptedFileBackend, error) {
+	if realPath == "" {
+		return nil, errNoPath
+	}
+	enc, err := newEncrypted(newFileBackend(realPath), keys, []byte(logicalPath), true)
 	if err != nil {
 		return nil, err
 	}
@@ -84,4 +103,10 @@ func (b *EncryptedFileBackend) Save(ctx context.Context, payload []byte, expect 
 // Encrypted.Version.
 func (b *EncryptedFileBackend) Version(ctx context.Context) (version int64, exists bool, err error) {
 	return b.enc.Version(ctx)
+}
+
+// Reseal makes the file what a Save would write now, keeping the binary
+// form -- see Encrypted.Reseal.
+func (b *EncryptedFileBackend) Reseal(ctx context.Context) (resealed bool, err error) {
+	return b.enc.Reseal(ctx)
 }

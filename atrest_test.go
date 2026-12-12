@@ -5,15 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tomlawesome/gauntlet/persist"
 )
 
-// Secrets at rest on every backend (#50): the accounts store refuses a
-// backend that keeps the document in the clear unless the application
-// says it accepts that, and over persist.Encrypt the backend never sees
+// Secrets at rest on every backend (#50, #168): every store refuses a
+// backend that keeps the document in the clear, with no option to
+// accept one, and over persist.Encrypt the backend never sees
 // a TOTP secret or a passkey public key, while the store's own answers
 // -- Get, List, code verification -- are unchanged.
 
@@ -40,9 +41,12 @@ func (b *plaintextBackend) Describe() string { return "plaintext test backend" }
 
 func testEncryptKey() []byte { return bytes.Repeat([]byte{0x42}, persist.MinKeyBytes) }
 
-func encryptedMemoryBackend(t *testing.T, inner *persist.Memory, migrate bool) *persist.Encrypted {
+// The third parameter is ignored. It is left over from the deleted
+// MigratePlaintext option (#168) and stays only because
+// no_plaintext_test.go, which this change does not edit, still passes it.
+func encryptedMemoryBackend(t *testing.T, inner *persist.Memory, _ bool) *persist.Encrypted {
 	t.Helper()
-	b, err := persist.Encrypt(inner, testEncryptKey(), persist.EncryptOptions{Label: "accounts", MigratePlaintext: migrate})
+	b, err := persist.Encrypt(inner, testEncryptKey(), persist.EncryptOptions{Label: "accounts"})
 	if err != nil {
 		t.Fatalf("persist.Encrypt: %v", err)
 	}
@@ -50,9 +54,8 @@ func encryptedMemoryBackend(t *testing.T, inner *persist.Memory, migrate bool) *
 }
 
 // No key configured: the store refuses to open rather than keep the
-// TOTP secrets in the clear with a warning nobody reads. The tokens
-// store, whose document holds only hashes of random values, has no
-// such check.
+// TOTP secrets in the clear with a warning nobody reads. The token
+// store's refusal is in no_plaintext_test.go (#168).
 func TestOpenStoreRefusesABackendThatStoresPlaintextAtRest(t *testing.T) {
 	b := &plaintextBackend{inner: persist.NewMemory()}
 	s, err := OpenStore(b, Options{})
@@ -65,23 +68,11 @@ func TestOpenStoreRefusesABackendThatStoresPlaintextAtRest(t *testing.T) {
 	if b.loads != 0 {
 		t.Errorf("the backend was read %d times before the refusal; the decision needs nothing from it", b.loads)
 	}
-	if _, err := OpenTokenStore(b, TokenOptions{}); err != nil {
-		t.Errorf("OpenTokenStore over a plaintext backend: %v, want it accepted (the tokens document holds no secret)", err)
-	}
 }
 
-func TestOpenStoreAcceptsPlaintextAtRestOnlyWhenTold(t *testing.T) {
-	b := &plaintextBackend{inner: persist.NewMemory()}
-	s, err := OpenStore(b, Options{AllowPlaintextAtRest: true})
-	if err != nil {
-		t.Fatalf("OpenStore with AllowPlaintextAtRest: %v", err)
-	}
-	if _, err := s.Register("admin", "admin-password", time.Now()); err != nil {
-		t.Errorf("Register over the accepted backend: %v", err)
-	}
-
-	// The backends that are fine without being told: none (nothing is
-	// stored), Memory (nothing survives the process) and Encrypt.
+// The backends OpenStore accepts: none (nothing is stored), Memory
+// (nothing survives the process) and Encrypt.
+func TestOpenStoreAcceptsNilMemoryAndEncryptedBackends(t *testing.T) {
 	if _, err := OpenStore(nil, Options{}); err != nil {
 		t.Errorf("OpenStore(nil): %v", err)
 	}
@@ -172,69 +163,21 @@ func TestStoreOverEncryptedBackendKeepsSecretsOutOfStorageAndOutOfList(t *testin
 	}
 }
 
-// The upgrade path for an application that already has a plaintext
-// accounts document in its database: wrapped with MigratePlaintext,
-// OpenStore reads it, seals it in place, and from then on the store
-// works exactly as over a document that was always sealed -- writes
-// succeed, a strict reopen (no MigratePlaintext) opens it, and the
-// secrets came through. Without MigratePlaintext the same document is
-// refused, fail-closed, as a *persist.StartupError.
-func TestOpenStoreUpgradesAPlaintextDocumentWhenTold(t *testing.T) {
-	inner := persist.NewMemory()
-	primeMemory(t, inner, accountsFixture)
-
-	_, err := OpenStore(encryptedMemoryBackend(t, inner, false), Options{})
-	var startupErr *persist.StartupError
-	if !errors.As(err, &startupErr) {
-		t.Fatalf("OpenStore over a plaintext document without MigratePlaintext = %v (%T), want a *persist.StartupError", err, err)
-	}
-	if stored, _ := inner.Load(context.Background()); string(stored.Payload) != accountsFixture {
-		t.Fatal("the refused document was rewritten")
-	}
-
-	s, err := OpenStore(encryptedMemoryBackend(t, inner, true), Options{})
-	if err != nil {
-		t.Fatalf("OpenStore over a plaintext document with MigratePlaintext: %v", err)
-	}
-	admin, ok := s.Get("admin-id-0001")
-	if !ok || admin.TOTPSecret != "JBSWY3DPEHPK3PXP" || admin.PasskeyCount() != 1 {
-		t.Fatalf("Get after the upgrade = %+v, %v; the document's secrets did not come through", admin, ok)
-	}
-	stored, _ := inner.Load(context.Background())
-	if bytes.Contains(stored.Payload, []byte("JBSWY3DPEHPK3PXP")) || bytes.Contains(stored.Payload, []byte("admin")) {
-		t.Error("the backend still holds the document in the clear after OpenStore")
-	}
-
-	// The version the store holds is the sealed document's: a write is
-	// not a conflict.
-	if _, err := s.CreateUser("carol", "carol-password", RoleUser, time.Now()); err != nil {
-		t.Errorf("CreateUser after the upgrade: %v", err)
-	}
-
-	strict, err := OpenStore(encryptedMemoryBackend(t, inner, false), Options{})
-	if err != nil {
-		t.Fatalf("strict reopen after the upgrade: %v", err)
-	}
-	if _, ok := strict.ByUsername("carol"); !ok {
-		t.Error("the write after the upgrade did not reach the backend")
-	}
-	if admin, ok := strict.Get("admin-id-0001"); !ok || admin.TOTPSecret != "JBSWY3DPEHPK3PXP" {
-		t.Error("the TOTP secret did not survive the upgrade and a strict reopen")
-	}
-}
-
 // A sealed document that reaches the store unwrapped -- the application
 // dropped persist.Encrypt from a backend whose document it had already
 // sealed -- is refused at open, not read as an empty store that the
 // first write would then seal over with a plaintext document of none.
+// The backend here is the Memory itself, which OpenStore accepts as
+// protected at rest, so the check reached is the document's own; an
+// unprotected backend is refused before it is read (#168).
 func TestStoresRefuseASealedDocumentReadWithoutEncrypt(t *testing.T) {
 	inner := persist.NewMemory()
 	if _, err := encryptedMemoryBackend(t, inner, false).Save(context.Background(), []byte(accountsFixture), 0); err != nil {
 		t.Fatal(err)
 	}
-	unwrapped := &plaintextBackend{inner: inner}
+	unwrapped := inner
 
-	_, err := OpenStore(unwrapped, Options{AllowPlaintextAtRest: true})
+	_, err := OpenStore(unwrapped, Options{})
 	var startupErr *persist.StartupError
 	if !errors.As(err, &startupErr) || !errors.Is(err, errSealedDocument) {
 		t.Errorf("OpenStore over a sealed document without Encrypt = %v, want a *persist.StartupError wrapping errSealedDocument", err)
@@ -245,5 +188,14 @@ func TestStoresRefuseASealedDocumentReadWithoutEncrypt(t *testing.T) {
 	}
 	if stored, _ := inner.Load(context.Background()); bytes.Contains(stored.Payload, []byte("admin")) {
 		t.Error("the sealed document was written over")
+	}
+}
+
+// The token store's refusal reads like the accounts store's: it names
+// the fix, and does not tell the operator to restore a backup (#168).
+func TestOpenTokenStoreRefusalDoesNotSayRestoreABackup(t *testing.T) {
+	_, err := OpenTokenStore(&plaintextBackend{inner: persist.NewMemory()}, TokenOptions{})
+	if err == nil || strings.Contains(err.Error(), "backup") || !strings.Contains(err.Error(), "persist.Encrypt") {
+		t.Errorf("OpenTokenStore refusal = %v, want the persist.Encrypt remedy and no backup advice", err)
 	}
 }

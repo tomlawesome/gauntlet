@@ -31,10 +31,11 @@ limiter, err := gauntlet.NewLoginLimiter(5, time.Minute) // failed sign-ins per 
   one *document*: all the data kept as a single piece of JSON, saved
   again in full after every change, through a `persist.Backend` the application implements over
   its own storage. Wrap the backend in `persist.Encrypt` so the document
-  is *sealed* (encrypted) before the backend sees it. `OpenStore`
-  refuses a backend that would store the document in the clear, because
-  it holds every account's authenticator-app (TOTP) secret; `Options.AllowPlaintextAtRest`
-  is the only way past that, and it is a decision, not a default.
+  is *sealed* (encrypted) before the backend sees it. `OpenStore`,
+  `OpenTokenStore` and `OpenSignInHistory` refuse a backend that would
+  store the document in the clear. There is no way past that (#168).
+  An unencrypted document under `persist.Encrypt` is refused too, as a
+  tampered one is.
 - The `Label` is not secret. It is not stored; it is checked every time
   the document is opened, so a document copied from one store into
   another will not open there instead of being read as something else.
@@ -56,6 +57,94 @@ An empty accounts store announces a one-time setup code: it logs it, or
 hands it to `Options.OnSetupCode`. Whoever creates the first account
 must type it in; the HTTP layer checks it before `Register`, and the
 first account is always the admin.
+
+### Changing the key
+
+Open the stores with a `persist.Keyring` instead of one key. The first
+key is the *current* key: every save is sealed under it. Any other keys
+are *read-only*: they only open what they sealed before.
+
+```go
+keys, err := persist.NewKeyring(newKey, oldKey) // current first, then read-only
+accounts, err := persist.EncryptWithKeys(myBackendFor("accounts"), keys, persist.EncryptOptions{Label: "accounts"})
+// or, for a file: persist.NewEncryptedFileBackendWithKeys(path, keys)
+```
+
+Every save re-seals the whole document under the current key. To
+change the key:
+
+1. Make the new key: at least 32 bytes from a secure random source.
+   Give it to every running copy of the application as a read-only
+   key, next to the old one, which stays current.
+2. Once every copy has it, make the new key current and the old one
+   read-only.
+3. Call `Reseal` on each store (accounts, tokens, and the sign-in
+   history if you keep one). It re-seals a document still under the
+   old key and returns true; it writes nothing and returns false once
+   the document is under the current key. When every store returns
+   false, live data no longer needs the old key.
+4. Drop the old key. Keep a copy while any backup sealed under it may
+   still be needed: a backup only opens with the key that sealed it.
+
+Step 1 matters when several copies run at once. A copy that does not
+have the new key cannot open what another copy sealed with it.
+
+A document sealed under a key the application no longer has cannot be
+opened, so every account and token in it is lost. The error says which
+key it needs: `persist.ErrUnknownKey`, with the key id that
+`persist.KeyID` gives for each key file. `persist.Encrypt(backend, key,
+opts)` is still there; it is a keyring of one key.
+
+From this release, the first save of each store writes a new envelope
+(version 2) that older gauntlet releases, and mikroview, refuse to open.
+Going back to an older release means restoring a copy taken before the
+upgrade.
+
+### Refuse old copies of a document
+
+Anyone who can write the storage, without the key, can put back an
+older sealed copy of a document. A running store refuses it. After a
+restart it is accepted, unless one of these two steps shuts it out
+(ADR-0022).
+
+**The seal-version floor.** A copy written before the move to envelope
+version 2 can be refused for good. Do it in two releases:
+
+1. In one release, call `Reseal` on every store at start. Every store
+   is then version 2 from that start.
+2. In a later release, build the keyring with a floor:
+
+   ```go
+   keys, err := persist.NewKeyring(key)
+   // handle err
+   keys, err = keys.RequireSealVersion(2)
+   ```
+
+   A version 1 document is then refused with `persist.ErrSealTooOld`,
+   through `persist.Open` inside a `*persist.StartupError`. Nothing is
+   written.
+
+Never do both in the first release. A version 1 copy put back before
+that restart would be re-sealed and accepted. Pass the literal `2`:
+gauntlet does not export the version it writes, so a later gauntlet
+does not raise your floor on its own. The floor is off unless you set
+it. A later release will drop version 1 reading and the option
+together (#170).
+
+**Changing the key as a cut-off.** A version 2 copy sealed under a key
+you still hold opens after a restart. After a change that must not be
+undone, such as an admin removed for cause or a token revoked after a
+leak, change the key (the steps above) and drop the old one. Every
+copy made before that, backups included, is then refused. Keep the old
+key offline for a restore you mean.
+
+**Restoring a backup.** Stop the service first.
+
+- A copy sealed under a key you have dropped: add that key back as
+  read-only.
+- A copy from before version 2, with the floor set: start once without
+  the floor, call `Reseal`, then set the floor again. If you want this
+  without a rebuild, make the floor a setting of your own.
 
 ### Password checks
 

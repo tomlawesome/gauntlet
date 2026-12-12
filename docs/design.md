@@ -102,7 +102,10 @@ github.com/tomlawesome/gauntlet
 ├── persist/                    Backend, Snapshot, ErrConflict, VersionReader, AtRest,
 │                               Open, SaveWithRetry (deprecated), LoadDocument, Memory (tests),
 │                               Encrypt, Encrypted, EncryptOptions (#50, ADR-0005),
-│                               EncryptedFileBackend, MinKeyBytes (issue #18)
+│                               EncryptedFileBackend, MinKeyBytes (issue #18),
+│                               Keyring, NewKeyring, KeyID, EncryptWithKeys,
+│                               NewEncryptedFileBackendWithKeys, Reseal,
+│                               ErrUnsupportedSeal, ErrUnknownKey (#167, ADR-0021)
 │   └── persisttest/            Run -- the suite an app runs against its own Backend (#61)
 ├── oidc/                       Config, Client, Identity, Policy, FlowState, StateCodec,
 │                               AllowIssuer, IsMultiTenantIssuer
@@ -174,8 +177,8 @@ compiles the library in.
   goes over any application backend -- mikroview's Postgres blob,
   birdcage's table -- so the accounts document is ciphertext wherever
   it is stored, and `OpenStore` refuses a backend that would hold it in
-  the clear unless the application says it accepts that
-  (`Options.AllowPlaintextAtRest`). The one thing that does not
+  the clear. Since #168 so do `OpenTokenStore` and `OpenSignInHistory`,
+  with no option to accept one. The one thing that does not
   carry across a package boundary is the fixed error value `ErrConflict`, so
   mikroview's `internal/persist` will assign `var ErrConflict =
   gpersist.ErrConflict` when it moves -- one line, no data change.
@@ -290,7 +293,7 @@ func (u *User) HasActiveTOTP() bool
 func (u *User) HasSecondFactor() bool
 
 type Options struct { Log *slog.Logger; OnSetupCode SetupCodeHandler      // new; OnSetupCode #37
-    AllowPlaintextAtRest bool; OnUnlockCode UnlockCodeHandler                // #50; #44
+    OnUnlockCode UnlockCodeHandler                                           // #44
     PasswordBlocklist PasswordList; ProductName string; BreachCheck BreachChecker } // #43
 type PasswordList interface { Contains(password string) bool }             // *blocklist.List, *blocklist.Refresher
 type BreachChecker interface { Breached(ctx context.Context, password string) (bool, error) } // *blocklist.PwnedChecker
@@ -466,7 +469,7 @@ func MaskUnknownUsername(typed string) string // new (#53): first two runes + on
 
 // The sign-in history (#53, ADR-0006): a third sealed document, "signins".
 func OpenSignInHistory(b persist.Backend, opts SignInHistoryOptions) (*SignInHistory, error) // nil b = memory only
-type SignInHistoryOptions struct { Log *slog.Logger; MaxRows int; AllowPlaintextAtRest bool }
+type SignInHistoryOptions struct { Log *slog.Logger; MaxRows int }
 const DefaultMaxSignInRows = 10_000 // MaxRows 0; MaxSignInRows = 50_000 is the most allowed
 const DefaultSignInListLimit, MaxSignInListLimit = 50, 200
 type SignInRow struct { Seq uint64; At, Until time.Time; Count int; UserID, Username string; Outcome SignInOutcome; Method SignInMethod; Client SessionClient; LockedUntil time.Time; Disabled, Confirmed bool } // Client.Unusual and Confirmed new (#55); signins document version 3, an older build refuses it, an older row reads as none and false
@@ -1699,8 +1702,9 @@ it. The data for all of this lives on `User`.
   birdcage writes its own if it ever needs one. `persist.Memory` is for
   tests.
 - Reading the key file itself. `persist.Encrypt` and
-  `persist.EncryptedFileBackend` (#18, #50) take raw key bytes; finding,
-  mounting and reading that file -- and deciding a store has no key and
+  `persist.EncryptedFileBackend` (#18, #50) take raw key bytes, and
+  their `WithKeys` forms a `persist.Keyring` of them (#167); finding,
+  mounting and reading the files -- and deciding a store has no key and
   therefore no persistence -- stays each application's own job.
 - The recovery-key store (`recovery.go`, mikroview's CLI gate) and the
   `-recover-admin-account` tooling. They are mikroview's operational
@@ -1787,8 +1791,7 @@ persist.EncryptOptions{Label: "accounts"})` -- the same for `"tokens"`
 [ADR-0005](adr/0005-encryption-at-rest-on-every-backend.md)). The column
 stays `TEXT`: the envelope is JSON text. `OpenStore` refuses the
 unwrapped table (`gauntlet.ErrPlaintextAtRest`). Birdcage has no
-plaintext accounts document to migrate, so it never needs
-`MigratePlaintext`.
+plaintext accounts document to migrate.
 
 The sign-in history (#53, [ADR-0006](adr/0006-sign-in-history.md)) is a
 third row of the same table: birdcage adds the name `signins`, opened
@@ -1895,11 +1898,14 @@ Not done in this work; recorded so the API above is checked against it.
   gauntlet one directly, passing `retention.Key`'s raw material rather
   than the `*retention.Key` type. Its Postgres mode wraps
   `PostgresBackend` for the `auth` row in `persist.Encrypt` under the
-  same material, with `Label: "auth"` and `MigratePlaintext: true` for
-  the release that introduces it (the row holds plaintext JSON today;
-  the first open seals it in place), since `OpenStore` now refuses an
-  unsealed backend (#50, ADR-0005). `store_blob.payload` stays `text`:
-  the envelope is JSON text.
+  same material, with `Label: "auth"`, since `OpenStore` refuses an
+  unsealed backend (#50, ADR-0005). Since #168 there is no
+  `MigratePlaintext`: a row that still holds plaintext JSON is refused,
+  so it must be sealed before moving to a release with #168. `store_blob.payload` stays `text`:
+  the envelope is JSON text. Gauntlet reads mikroview's version 1
+  envelope but writes version 2 (#167, ADR-0021), which mikroview's
+  own `internal/retention` refuses: once gauntlet has rewritten a
+  document, going back means restoring the copy taken before.
 - Constructor renames: `OpenWithBackend(b)` → `OpenStore(b, Options{Log:
   logging.New("auth")})`; `OpenTokenStoreWithBackend(b)` →
   `OpenTokenStore(b, TokenOptions{Kinds: […, TokenKindDroplistPull]})`;
@@ -2123,6 +2129,13 @@ replacing one.
 - But a service that is stopped and restarted accepts an older copy
   without warning: the save number is not remembered once the process
   exits. So restore only a copy you mean to go back to.
+- Two things narrow that (#169,
+  [ADR-0022](adr/0022-old-builds-and-old-copies.md)). An application
+  that sets the seal-version floor (`Keyring.RequireSealVersion(2)`)
+  refuses any copy in envelope version 1, with `persist.ErrSealTooOld`.
+  Changing the key and dropping the old one refuses every copy sealed
+  before the change. An older version 2 copy under a key still held is
+  accepted after a restart: gauntlet cannot tell it from a restore.
 
 ## 5. Build plan (history, complete for gauntlet)
 

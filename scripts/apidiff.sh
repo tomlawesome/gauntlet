@@ -93,6 +93,15 @@ untouched
 echo "apidiff: $module, $base -> working tree"
 "$apidiff" -m "$work/old.api" "$work/new.api"
 incompatible="$("$apidiff" -m -incompatible "$work/old.api" "$work/new.api")"
+# Owner decision 2026-12-11 (#168, ADR-0002 note): these three fields are
+# removed before 1.0. Allowed only against v0.4.9, so this lapses at the
+# next tag; any other incompatible change still fails.
+if [ "$base" = "v0.4.9" ]; then
+  incompatible="$(printf '%s\n' "$incompatible" | grep -vxF \
+    -e '- Options.AllowPlaintextAtRest: removed' \
+    -e '- SignInHistoryOptions.AllowPlaintextAtRest: removed' \
+    -e '- ./persist.EncryptOptions.MigratePlaintext: removed' || true)"
+fi
 if [ -n "$incompatible" ]; then
   echo
   echo "apidiff: FAIL -- incompatible changes since $base:" >&2

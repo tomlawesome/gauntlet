@@ -72,6 +72,8 @@ says `TEXT` too.
    is read once at start-up, and a backup is copied for years. The
    tokens store has no such check; its document holds only SHA-256
    hashes of random values.
+   *Partly superseded by #168: `AllowPlaintextAtRest` is deleted, and
+   the tokens store refuses a plaintext backend too.*
 5. **Plaintext is accepted only when asked, and sealed at once.** By
    default a plaintext document under `Encrypt` is refused like a
    tampered one, or anyone who can write the backend could replace the
@@ -82,6 +84,8 @@ says `TEXT` too.
    and the option can be removed. A document that is already sealed is
    not affected by the option; a collision with another process doing
    the same upgrade loads what that process wrote.
+   *Superseded by #168: a plaintext document is always refused, and
+   `MigratePlaintext` is deleted.*
 
 ## Consequences
 

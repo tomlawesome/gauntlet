@@ -53,6 +53,37 @@ def no_delay(obj):
     return obj["minimumReleaseAge"] in (None, "0 days")
 
 
+def git_author_problem(obj):
+    """Return '' if obj.gitAuthor is 'name <local@domain.invalid>', else why not."""
+    ga = obj.get("gitAuthor")
+    if not isinstance(ga, str) or not ga:
+        return "gitAuthor missing"
+    if not ga.endswith(">") or "<" not in ga:
+        return "gitAuthor is not 'name <address>': %r" % (ga,)
+    addr = ga[ga.index("<") + 1:-1]
+    # Exactly one @ with something before it: otherwise Renovate cannot use
+    # the address and falls back to its default identity (#165).
+    if addr.count("@") != 1 or addr.startswith("@"):
+        return "gitAuthor address is not local@domain"
+    if not addr.endswith(".invalid"):
+        return "gitAuthor address does not end in .invalid"
+    return ""
+
+
+# Invented inputs for the helper (addresses built from parts, never written whole).
+_at = "@"
+_bad = {"gitAuthor": "n <n" + _at + "example" + ".com>"}
+_good = {"gitAuthor": "n <n" + _at + "example" + ".invalid>"}
+check("git_author_problem rejects a missing gitAuthor", git_author_problem({}) != "")
+check("git_author_problem rejects an address ending .com", git_author_problem(_bad) != "")
+check("git_author_problem accepts an address ending .invalid", git_author_problem(_good) == "")
+_no_at = {"gitAuthor": "n <n" + "example" + ".invalid>"}
+_two_at = {"gitAuthor": "n <n" + _at + "x" + _at + "example" + ".invalid>"}
+_no_local = {"gitAuthor": "n <" + _at + "example" + ".invalid>"}
+check("git_author_problem rejects an address with no @", git_author_problem(_no_at) != "")
+check("git_author_problem rejects an address with two @", git_author_problem(_two_at) != "")
+check("git_author_problem rejects an address with nothing before the @", git_author_problem(_no_local) != "")
+
 main = load("renovate.json")
 sec = load("renovate-security.json")
 
@@ -77,6 +108,11 @@ if main is not None:
     check("dependencyDashboard is {'enabled': false}",
           main.get("dependencyDashboard") == {"enabled": False},
           "got %r" % (main.get("dependencyDashboard"),))
+
+    # #143 items 3-4: commits by Renovate carry a reserved-domain author.
+    problem = git_author_problem(main)
+    check("renovate.json gitAuthor address ends in .invalid",
+          problem == "", problem)
 
     check("renovate.json keeps timezone", "timezone" in main)
     check("renovate.json keeps schedule", "schedule" in main)

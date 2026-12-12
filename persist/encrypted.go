@@ -12,10 +12,9 @@ import (
 // everything it hands its inner backend is ciphertext; Memory answers
 // true because it has no storage for a copy to be taken of. A backend
 // that does not implement it is taken to store plaintext, which is the
-// fail-closed reading: gauntlet's accounts store refuses such a backend
-// at open unless the application says it accepts that
-// (gauntlet.Options.AllowPlaintextAtRest, #50), because the accounts
-// document holds the TOTP secrets, which cannot be hashed. A backend
+// fail-closed reading: gauntlet refuses such a backend at open for
+// every store it keeps -- accounts, tokens and sign-in history -- with
+// no option to accept it (#50, #168). A backend
 // that wraps another (a write-behind queue, say) should forward its
 // inner backend's answer.
 type AtRest interface {
@@ -34,18 +33,6 @@ type EncryptOptions struct {
 	// Backend.Describe, which is written for logs and may change
 	// wording between releases.
 	Label string
-	// MigratePlaintext accepts a document the inner backend holds in
-	// the clear -- one written before the store was wrapped -- and
-	// seals it in place the first time it is loaded, so the upgrade is
-	// complete once the application has started (or a CLI command has
-	// run) once. Off, which is the default, a plaintext document is
-	// refused exactly as a tampered one is: anyone who can write the
-	// backend could otherwise replace the ciphertext with a document of
-	// their own and have it accepted, which is the integrity the
-	// envelope's tag exists to refuse. Set it for the release that
-	// introduces the wrapper and remove it afterwards; a document that
-	// is already sealed is not affected by it either way.
-	MigratePlaintext bool
 }
 
 // Encrypted is a Backend that seals every document under a key before
@@ -67,45 +54,66 @@ type EncryptOptions struct {
 // Versions and conflicts are the inner backend's: the wrapper changes
 // the bytes, not the compare-and-swap around them.
 //
-// The key stays the application's (docs/design.md §1.7): reading a key
-// file, mounting it, and rotating it -- open with the old key, save
-// with the new, which two Encrypted over one inner backend can do --
-// are the application's job. One key serves every store it has; the
-// Label keeps the stores' documents apart.
+// The keys stay the application's (docs/design.md §1.7): reading key
+// files and mounting them are its job. Rotation is a Keyring (#167): a
+// current key that seals every write, and read-only keys that still
+// open what older keys sealed, so every Save re-seals under the current
+// key and Reseal does it without a change. One keyring serves every
+// store an application has; the Label keeps the stores' documents
+// apart. A keyring from Keyring.RequireSealVersion also refuses an
+// envelope below its floor (ErrSealTooOld, #169), and nothing is written
+// then.
 type Encrypted struct {
 	inner Backend
-	key   []byte
+	keys  *Keyring
 	aad   []byte
-	// binary selects mikroview's raw envelope over the text one on
-	// Save; only EncryptedFileBackend sets it, so a file it writes is
-	// byte-for-byte what mikroview's own code writes. Load accepts both
-	// forms regardless.
-	binary  bool
-	migrate bool
+	// binary selects the raw envelope over the text one on Save; only
+	// EncryptedFileBackend sets it, keeping the binary form mikroview's
+	// files use. Load accepts both forms regardless.
+	binary bool
 }
 
 // Encrypt wraps inner so every read decrypts and every write encrypts
-// under key. It refuses a key shorter than MinKeyBytes rather than
-// derive a weaker cipher key from it, refuses an empty Label (see
-// EncryptOptions), and copies key so the caller may reuse or clear its
-// own slice afterwards.
+// under key: EncryptWithKeys with a keyring of that one key. It refuses
+// a key shorter than MinKeyBytes rather than derive a weaker cipher key
+// from it, refuses an empty Label (see EncryptOptions), and copies key
+// so the caller may reuse or clear its own slice afterwards.
 func Encrypt(inner Backend, key []byte, opts EncryptOptions) (*Encrypted, error) {
-	if inner == nil {
-		return nil, errors.New("persist: Encrypt needs a backend to wrap")
+	if err := checkEncryptArgs(inner, opts); err != nil {
+		return nil, err
 	}
-	if opts.Label == "" {
-		return nil, errors.New("persist: Encrypt needs a label naming the store (EncryptOptions.Label)")
+	keys, err := NewKeyring(key)
+	if err != nil {
+		return nil, err
 	}
-	return newEncrypted(inner, key, []byte(opts.Label), false, opts.MigratePlaintext)
+	return newEncrypted(inner, keys, []byte(opts.Label), false)
 }
 
-func newEncrypted(inner Backend, key, aad []byte, binary, migrate bool) (*Encrypted, error) {
-	if len(key) < MinKeyBytes {
-		return nil, fmt.Errorf("persist: key material is %d bytes, want at least %d", len(key), MinKeyBytes)
+// EncryptWithKeys wraps inner so every read opens under any key in keys
+// and every write seals under its current key (#167). It refuses a nil
+// inner backend, a nil keyring and an empty Label.
+func EncryptWithKeys(inner Backend, keys *Keyring, opts EncryptOptions) (*Encrypted, error) {
+	if err := checkEncryptArgs(inner, opts); err != nil {
+		return nil, err
 	}
-	dup := make([]byte, len(key))
-	copy(dup, key)
-	return &Encrypted{inner: inner, key: dup, aad: aad, binary: binary, migrate: migrate}, nil
+	return newEncrypted(inner, keys, []byte(opts.Label), false)
+}
+
+func checkEncryptArgs(inner Backend, opts EncryptOptions) error {
+	if inner == nil {
+		return errors.New("persist: Encrypt needs a backend to wrap")
+	}
+	if opts.Label == "" {
+		return errors.New("persist: Encrypt needs a label naming the store (EncryptOptions.Label)")
+	}
+	return nil
+}
+
+func newEncrypted(inner Backend, keys *Keyring, aad []byte, binary bool) (*Encrypted, error) {
+	if !keys.usable() {
+		return nil, errNoKeyring
+	}
+	return &Encrypted{inner: inner, keys: keys, aad: aad, binary: binary}, nil
 }
 
 // Describe is the inner backend's: it says where the document lives,
@@ -126,47 +134,63 @@ func (b *Encrypted) ProtectedAtRest() bool { return true }
 // actually holds data. Callers funnelling through Open get the
 // fail-closed *StartupError that produces.
 //
-// A plaintext document is refused the same way unless
-// EncryptOptions.MigratePlaintext is set, in which case it is sealed
-// and saved back before being returned, so the returned Version is the
-// sealed document's. If another process saves in between -- the same
-// upgrade from a CLI command, say -- what it wrote is loaded instead,
-// once; a second collision is reported as the conflict it is rather
-// than retried without end.
+// A plaintext document is refused the same way: anyone who can write
+// the inner backend could otherwise put a document of their own there
+// and have it accepted (#168). Load never writes.
 func (b *Encrypted) Load(ctx context.Context) (Snapshot, error) {
-	return b.load(ctx, true)
+	snap, _, err := b.open(ctx, false, true)
+	return snap, err
 }
 
-func (b *Encrypted) load(ctx context.Context, retryConflict bool) (Snapshot, error) {
+// Reseal makes the stored document what a Save would write now: a
+// version 2 envelope under the keyring's current key (#167, ADR-0021
+// decision 3). It loads and opens the document; if it is already that,
+// it writes nothing and returns false. Otherwise it seals the same
+// plaintext and saves it under the version it was read at, and returns
+// true. A store never written returns false. A document Load refuses is
+// refused with the same error, and nothing is written. On ErrConflict it
+// starts again once, then returns the conflict.
+//
+// Every Save already re-seals, so Reseal is only needed to finish a key
+// rotation without waiting for a change: a false from every store means
+// the old key is no longer needed for live data.
+func (b *Encrypted) Reseal(ctx context.Context) (resealed bool, err error) {
+	_, resealed, err = b.open(ctx, true, true)
+	return resealed, err
+}
+
+// open is Load and Reseal: load, open, and (reseal only) write back in
+// place when the document is not yet current. The write is made against
+// the version read, so a write that landed in between is not
+// overwritten; on that conflict it starts again once.
+func (b *Encrypted) open(ctx context.Context, reseal, retryConflict bool) (Snapshot, bool, error) {
 	snap, err := b.inner.Load(ctx)
 	if err != nil || !snap.Exists {
-		return snap, err
+		return snap, false, err
 	}
-	plain, err := openSealed(b.key, b.aad, snap.Payload)
-	if err == nil {
+	plain, current, err := openSealed(b.keys, b.aad, snap.Payload)
+	if err != nil {
+		return Snapshot{}, false, fmt.Errorf("persist: %s: %w", b.inner.Describe(), err)
+	}
+	if !reseal || current {
 		snap.Payload = plain
-		return snap, nil
-	}
-	if !b.migrate || !errors.Is(err, errNotSealed) {
-		return Snapshot{}, fmt.Errorf("persist: %s: %w", b.inner.Describe(), err)
+		return snap, false, nil
 	}
 
-	// Plaintext, and the caller asked for it to be upgraded: seal it
-	// in place under the version it was read at, so a write that
-	// landed between the read and this save is not overwritten.
-	sealed, err := b.seal(snap.Payload)
+	sealed, err := b.seal(plain)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, false, err
 	}
 	version, err := b.inner.Save(ctx, sealed, snap.Version)
 	if errors.Is(err, ErrConflict) && retryConflict {
-		return b.load(ctx, false)
+		return b.open(ctx, reseal, false)
 	}
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("persist: %s: sealing the plaintext document in place: %w", b.inner.Describe(), err)
+		return Snapshot{}, false, fmt.Errorf("persist: %s: re-sealing the document in place: %w", b.inner.Describe(), err)
 	}
+	snap.Payload = plain
 	snap.Version = version
-	return snap, nil
+	return snap, true, nil
 }
 
 // Save encrypts payload and writes it through the inner backend, which
@@ -184,9 +208,9 @@ func (b *Encrypted) seal(payload []byte) ([]byte, error) {
 	var sealed []byte
 	var err error
 	if b.binary {
-		sealed, err = sealDocument(b.key, b.aad, payload)
+		sealed, err = sealDocument(b.keys.current, b.aad, payload)
 	} else {
-		sealed, err = sealText(b.key, b.aad, payload)
+		sealed, err = sealText(b.keys.current, b.aad, payload)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("persist: encrypting %s: %w", b.inner.Describe(), err)

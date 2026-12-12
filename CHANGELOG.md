@@ -4,6 +4,76 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-11
+
+### Added
+
+- Encryption keys can now be changed without stopping. `persist.NewKeyring`
+  holds one current key, which seals every save, and read-only keys,
+  which only open. `persist.EncryptWithKeys` and
+  `persist.NewEncryptedFileBackendWithKeys` take a keyring;
+  `persist.Encrypt` and `persist.NewEncryptedFileBackend` work as before,
+  as a keyring of one key. `Reseal` on either re-seals a store under the
+  current key and reports whether it had to, so an application can tell
+  when an old key is no longer needed. `persist.KeyID` gives the id a
+  key is known by. The steps are in `docs/using.md` (#167, ADR-0021).
+- A document that names a version, algorithm or key this build does not
+  have is refused with `persist.ErrUnsupportedSeal` or
+  `persist.ErrUnknownKey`, also through `persist.Open`'s `StartupError`.
+  The message gives the number or the key id (#167).
+- `Keyring.RequireSealVersion(min)` returns a keyring that refuses any
+  document sealed in an envelope version below `min`, with the new
+  `persist.ErrSealTooOld`. Nothing is written when it refuses. It is off
+  unless the application sets it. Call `Reseal` on every store at start
+  in one release, and set the floor in a later one. The steps are in
+  `docs/using.md` (#169, ADR-0022).
+
+### Security
+
+- CI builds, tests and scans with Go 1.27.5, which fixes five
+  standard-library vulnerabilities in net/http and encoding/json that
+  gauntlet reaches (#171).
+- Older copies of a document (#169, ADR-0022). A version 1 copy put
+  back by someone who can write the storage is refused once the
+  application sets the floor. A copy under a dropped key is refused. An
+  older version 2 copy under a key still held is not refused after a
+  restart; changing the key is the cut-off.
+
+### Changed
+
+- **Breaking: unencrypted data is never accepted** (#168). A backend
+  that would store a document in the clear is always refused, and so is
+  an unencrypted document under `persist.Encrypt`, as a tampered one is.
+  Anyone who can write the storage could otherwise plant a document of
+  their own, such as an accounts document with their own admin.
+  The options that allowed either are removed (see Removed). `OpenTokenStore`
+  now refuses a plaintext backend too, with a `*persist.StartupError`
+  that matches `ErrPlaintextAtRest` and names the fix: a writable tokens document lets
+  anyone add a token of their own. Wrap the tokens backend in
+  `persist.Encrypt` (label `"tokens"`) before upgrading. A store that
+  still holds an unencrypted document must first be opened once by an
+  earlier release with `MigratePlaintext` set, which seals it
+  (ADR-0005 decisions 4 and 5).
+- Sealed documents are written in a new envelope, version 2. It names
+  the algorithm and the key that sealed it, and all of its header is
+  authenticated. Version 1 is still read, but no longer written. The
+  first save after upgrading rewrites each store in version 2, which
+  older gauntlet releases and mikroview refuse to open: going back
+  means restoring a copy taken before the upgrade (#167, ADR-0021).
+- Password hashes are checked through a table of hashing schemes keyed
+  by the name at the start of the hash. Only Argon2id is in it, so
+  nothing changes for stored hashes; a later scheme can be added
+  without changing the API (#167).
+
+### Removed
+
+- **Breaking:** `Options.AllowPlaintextAtRest`,
+  `SignInHistoryOptions.AllowPlaintextAtRest` and
+  `persist.EncryptOptions.MigratePlaintext` are deleted (#168). Code
+  that sets any of them no longer compiles: delete the line. This
+  breaks the additive-only rule before 1.0 by owner decision
+  (ADR-0002 decision 2, note).
+
 ## [0.4.9] - 2026-12-02
 
 ### Added

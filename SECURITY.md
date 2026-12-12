@@ -70,9 +70,9 @@ is in [docs/design.md](docs/design.md) section 4 and
   code or passkey, or blocked -- the application chooses. A lone
   admin refused this way can get back in with a one-time code written
   to the server's log.
-- **Stored data**: the accounts store and the sign-in history refuse
-  to save to a place that would keep them unencrypted, unless the
-  application sets `AllowPlaintextAtRest`. `persist.Encrypt` encrypts a
+- **Stored data**: the accounts store, the token store and the sign-in
+  history refuse to save to a place that would keep them unencrypted,
+  and an unencrypted document is never accepted (#168). `persist.Encrypt` encrypts a
   store before the application's storage sees it.
 - **When something goes wrong, refuse**: a stored file that cannot be read stops the start-up
   rather than quietly starting again as a fresh install

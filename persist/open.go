@@ -2,6 +2,7 @@ package persist
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -27,7 +28,17 @@ type StartupError struct {
 	Err error
 }
 
+// backendRefusal is a cause that refuses the backend itself before
+// anything is read -- one that would store the document in the clear,
+// say (#168). Nothing was loaded, so a StartupError with such a cause
+// gives the cause's own message, not the advice to restore a backup.
+type backendRefusal interface{ RefusesBackend() bool }
+
 func (e *StartupError) Error() string {
+	var r backendRefusal
+	if errors.As(e.Err, &r) && r.RefusesBackend() {
+		return fmt.Sprintf("%v (%s)", e.Err, e.Location)
+	}
 	return fmt.Sprintf(
 		"%s (%s) exists but could not be loaded: %v -- refusing to start with %s in an unknown state. "+
 			"This is NOT a fresh install: restore it from a backup, or deliberately move it aside and "+

@@ -482,6 +482,11 @@ func (s *TokenStore) mutateBestEffortLocked(op func(*tokenState) error) {
 // backend would overwrite that document on the first write. See
 // persist.Open.
 //
+// A backend that stores the document in the clear is refused before
+// anything is read, as OpenStore refuses one (#168): a
+// *persist.StartupError that matches ErrPlaintextAtRest. No option
+// turns this off.
+//
 // A token loaded from the document whose kind is not in
 // opts.Kinds (or defaultTokenKinds, if empty) is kept in the store --
 // listable and revocable -- but is deliberately left out of the
@@ -498,6 +503,10 @@ func OpenTokenStore(b persist.Backend, opts TokenOptions) (*TokenStore, error) {
 	kinds := make(map[TokenKind]bool, len(kindList))
 	for _, k := range kindList {
 		kinds[k] = true
+	}
+
+	if b != nil && !protectedAtRest(b) {
+		return nil, &persist.StartupError{Store: "the API tokens store", Location: b.Describe(), Err: plaintextTokensError{}}
 	}
 
 	s := &TokenStore{
@@ -526,6 +535,21 @@ func OpenTokenStore(b persist.Backend, opts TokenOptions) (*TokenStore, error) {
 	}
 	return s, nil
 }
+
+// plaintextTokensError is ErrPlaintextAtRest in the token store's own
+// words (#168). The document holds only SHA-256 hashes, but anyone who
+// can write it unencrypted can add the hash of a token they chose.
+type plaintextTokensError struct{}
+
+func (plaintextTokensError) Error() string {
+	return "gauntlet: the API tokens backend stores the document in the clear, so anyone who can write it could add a token of their own -- wrap it in persist.Encrypt (label \"tokens\")"
+}
+
+func (plaintextTokensError) Is(target error) bool { return target == ErrPlaintextAtRest }
+
+// RefusesBackend tells persist.StartupError that nothing was read, so
+// its message is this one and not the advice to restore a backup.
+func (plaintextTokensError) RefusesBackend() bool { return true }
 
 // Persisted reports whether this store can actually survive a restart.
 func (s *TokenStore) Persisted() bool {

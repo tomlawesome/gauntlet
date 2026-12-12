@@ -30,15 +30,15 @@ import (
 const MinKeyBytes = 32
 
 // sealMagic, sealVersion, saltBytes and sealHeaderBytes, plus the HKDF
-// info string sealInfo below, are not this package's own design: they
-// are mikroview's on-disk envelope (internal/retention/seal.go,
-// internal/retention/key.go), copied unchanged so a document mikroview
-// already wrote loads here byte-for-byte and vice versa (issue #18's
-// whole point). Changing any of them would silently stop reading
-// mikroview's existing accounts files. The AES-GCM nonce (12 bytes) and
-// tag (16 bytes) that follow the header are not repeated as constants
-// here: they come straight from the cipher (aead.NonceSize(),
-// aead.Overhead()), the same way mikroview's own code reads them.
+// info string sealInfo below, are mikroview's version 1 envelope
+// (internal/retention/seal.go, internal/retention/key.go), copied
+// unchanged so a document mikroview wrote still loads here
+// byte-for-byte (issue #18). Since #167 they are read only: nothing
+// writes version 1 any more (see the version 2 group below). Changing
+// any of them would silently stop reading mikroview's existing files.
+// The AES-GCM nonce (12 bytes) and tag (16 bytes) that follow the
+// header come straight from the cipher (aead.NonceSize(),
+// aead.Overhead()).
 const (
 	sealMagic       = "MVS1"
 	sealVersion     = 1
@@ -53,6 +53,37 @@ const (
 	sealInfo = "mikroview/state-store/v1/"
 )
 
+// Version 2 (#167, ADR-0021 decision 1). Bytes 0 to 13 are the same for
+// every algorithm: magic, version, algorithm, key id. What follows
+// belongs to the algorithm (sealSuites). The magic stays MVS1, so an
+// older build refuses a version 2 document as an unsupported version
+// rather than taking it for plaintext.
+//
+// sealWriteVersion and sealWriteAlgorithm name what is written. A new
+// algorithm is a sealSuites entry, read by one release and written
+// (by changing sealWriteAlgorithm) by a later one.
+const (
+	sealWriteVersion   = 2
+	sealWriteAlgorithm = 0x01
+	// sealV2FixedBytes is magic, version, algorithm and key id.
+	sealV2FixedBytes = len(sealMagic) + 1 + 1 + keyIDBytes
+)
+
+// ErrUnsupportedSeal is a sealed document in a version or algorithm
+// this build does not read. The message gives the number.
+var ErrUnsupportedSeal = errors.New("persist: sealed document is in a version or algorithm this build does not read")
+
+// ErrSealTooOld is a sealed document in a version this build reads,
+// below the keyring's floor (Keyring.RequireSealVersion, #169). The
+// message gives the document's version and the floor. Nothing is
+// written when it is returned.
+var ErrSealTooOld = errors.New("persist: sealed document is older than this application accepts")
+
+// ErrUnknownKey is a version 2 sealed document whose key id is not in
+// the keyring. The message gives the id as 16 hex digits, the form
+// KeyID returns.
+var ErrUnknownKey = errors.New("persist: sealed document names a key that is not in the keyring")
+
 // textEnvelope is the sealed envelope in the form Encrypted stores
 // through an arbitrary backend (#50): a JSON object whose one member is
 // the binary envelope sealDocument makes, in standard base64. A backend
@@ -63,9 +94,9 @@ const (
 // refuse it too. The member name is the one thing that tells a sealed
 // document from a plaintext accounts or tokens document, whose
 // top-level members are "version" and "users" or "tokens" -- see
-// decodeEnvelope. The file backend keeps writing the binary form
-// (EncryptedFileBackend), mikroview's format for its existing files;
-// both forms open everywhere.
+// decodeEnvelope. The file backend writes the binary form
+// (EncryptedFileBackend), the form mikroview's files are in; both forms
+// open everywhere.
 type textEnvelope struct {
 	Sealed []byte `json:"sealed"`
 }
@@ -78,11 +109,11 @@ type textEnvelope struct {
 var errNotSealed = errors.New("persist: not a sealed document")
 
 // aeadFor builds the AES-256-GCM cipher for one call: a key derived from
-// material and salt under sealInfo, wrapped in GCM. One function for
-// both sealDocument and openSealed, so there is exactly one place that
-// turns derived key material into a cipher.AEAD.
-func aeadFor(material, salt []byte) (cipher.AEAD, error) {
-	derived, err := hkdf.Key(sha256.New, material, salt, sealInfo, 32)
+// material and salt under info, wrapped in GCM. One function for every
+// version and suite, so there is exactly one place that turns derived
+// key material into a cipher.AEAD.
+func aeadFor(material, salt []byte, info string) (cipher.AEAD, error) {
+	derived, err := hkdf.Key(sha256.New, material, salt, info, 32)
 	if err != nil {
 		return nil, fmt.Errorf("persist: deriving key: %w", err)
 	}
@@ -97,20 +128,44 @@ func aeadFor(material, salt []byte) (cipher.AEAD, error) {
 	return aead, nil
 }
 
-// sealDocument encrypts plaintext into a self-contained envelope: a
-// fresh random salt and nonce are generated on every call, so nothing
-// needs to be kept between calls and two seals of the same bytes never
-// produce the same ciphertext.
+// sealSuite is one version 2 algorithm: everything after the key id.
+// The suite is fixed as a whole, not assembled from parts.
+type sealSuite struct {
+	saltBytes int
+	aead      func(material, salt []byte) (cipher.AEAD, error)
+}
+
+// sealSuites is the version 2 algorithm table, fixed at compile time.
+// There is no way to register one from outside: an algorithm an
+// application could add would be a way to weaken at-rest encryption.
+var sealSuites = map[byte]sealSuite{
+	// 0x01: HKDF-SHA256 per seal (salt 16 bytes), AES-256-GCM, 12-byte
+	// nonce, 16-byte tag. Its info string differs from version 1's, so
+	// the two versions never share a cipher key.
+	0x01: {saltBytes: 16, aead: func(material, salt []byte) (cipher.AEAD, error) {
+		return aeadFor(material, salt, "gauntlet/seal/v2/aes-256-gcm")
+	}},
+}
+
+// sealDocument encrypts plaintext under material into a version 2
+// envelope, with a fresh random salt and nonce on every call, so two
+// seals of the same bytes never produce the same ciphertext.
 //
-// Envelope shape (mikroview's, unchanged -- see the sealMagic group's
-// comment): magic (4 bytes) + version (1 byte) + salt (16 bytes) + nonce
-// (12 bytes) + ciphertext-with-GCM-tag.
+// Envelope: magic (4) | version 2 (1) | algorithm (1) | key id (8) |
+// salt (16) | nonce (12) | ciphertext with GCM tag. The associated data
+// is everything before the nonce followed by aad (the store's label), so
+// every header byte is authenticated; GCM authenticates the nonce.
 func sealDocument(material, aad, plaintext []byte) ([]byte, error) {
-	salt := make([]byte, saltBytes)
+	suite := sealSuites[sealWriteAlgorithm]
+	id, err := deriveKeyID(material)
+	if err != nil {
+		return nil, err
+	}
+	salt := make([]byte, suite.saltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, fmt.Errorf("persist: generating salt: %w", err)
 	}
-	aead, err := aeadFor(material, salt)
+	aead, err := suite.aead(material, salt)
 	if err != nil {
 		return nil, err
 	}
@@ -119,12 +174,15 @@ func sealDocument(material, aad, plaintext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("persist: generating nonce: %w", err)
 	}
 
-	dst := make([]byte, 0, sealHeaderBytes+len(nonce)+len(plaintext)+aead.Overhead())
+	header := sealV2FixedBytes + len(salt)
+	dst := make([]byte, 0, header+len(nonce)+len(plaintext)+aead.Overhead())
 	dst = append(dst, sealMagic...)
-	dst = append(dst, sealVersion)
+	dst = append(dst, sealWriteVersion, sealWriteAlgorithm)
+	dst = append(dst, id...)
 	dst = append(dst, salt...)
+	ad := append(append(make([]byte, 0, header+len(aad)), dst...), aad...)
 	dst = append(dst, nonce...)
-	return aead.Seal(dst, nonce, plaintext, aad), nil
+	return aead.Seal(dst, nonce, plaintext, ad), nil
 }
 
 // sealText is sealDocument in the textEnvelope form.
@@ -172,54 +230,128 @@ func decodeEnvelope(payload []byte) ([]byte, error) {
 	return env.Sealed, nil
 }
 
-// openSealed reverses sealDocument. A failure to open -- wrong key,
-// wrong aad, or a document that has been altered or was never sealed at
-// all -- is reported as a single class of error: none of those are
-// worth distinguishing to an operator, who can only respond to all of
-// them the same way. The one exception is bytes that are not an
-// envelope at all, reported as errNotSealed so Encrypted can tell a
-// plaintext document from damaged ciphertext (see decodeEnvelope).
-func openSealed(material, aad, payload []byte) ([]byte, error) {
+// sealReaders is one reader per envelope version, fixed at compile
+// time. A reader returns the plaintext and whether the envelope is
+// already what a write would produce now (the writing version and
+// algorithm, under the current key), which is all Reseal needs.
+var sealReaders = map[byte]func(keys *Keyring, aad, envelope []byte) ([]byte, bool, error){
+	1: openV1,
+	2: openV2,
+}
+
+// openSealed opens either envelope form under keys. A failure to open
+// -- wrong key, wrong aad, or a document that has been altered -- is
+// one class of error, "did not decrypt": an operator can only respond
+// to all of them the same way. The exceptions are bytes that are not an
+// envelope at all (errNotSealed, which names a plaintext document
+// rather than damaged ciphertext), and, for version 2, a version or
+// algorithm this build does not read (ErrUnsupportedSeal) or a key not
+// in the keyring (ErrUnknownKey), which name what is missing, and a
+// version below the keyring's floor (ErrSealTooOld).
+func openSealed(keys *Keyring, aad, payload []byte) (plain []byte, current bool, err error) {
 	envelope, err := decodeEnvelope(payload)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// From here on the bytes claimed to be an envelope (the magic
 	// prefix, or the text form's member), so what fails is damaged
 	// ciphertext, never a plaintext document: none of these is
 	// errNotSealed.
-	if len(envelope) < sealHeaderBytes {
-		return nil, errors.New("persist: sealed document is truncated (too short)")
+	if len(envelope) < len(sealMagic)+1 {
+		return nil, false, errors.New("persist: sealed document is truncated (too short)")
 	}
 	if string(envelope[:len(sealMagic)]) != sealMagic {
-		return nil, errors.New("persist: sealed document is damaged (no magic)")
+		return nil, false, errors.New("persist: sealed document is damaged (no magic)")
 	}
-	if envelope[len(sealMagic)] != sealVersion {
-		return nil, fmt.Errorf("persist: unsupported sealed-document version %d", envelope[len(sealMagic)])
+	version := envelope[len(sealMagic)]
+	reader, ok := sealReaders[version]
+	if !ok {
+		return nil, false, fmt.Errorf("persist: unsupported sealed-document version %d: %w", version, ErrUnsupportedSeal)
+	}
+	// The floor is judged on the version byte alone, before any key is
+	// tried (ADR-0022 decision 2).
+	if keys.usable() && int(version) < keys.sealFloor() {
+		return nil, false, fmt.Errorf("persist: sealed document is version %d, and this application accepts version %d or later -- an older copy has been put back, or the store was not re-sealed (Reseal) before the floor was set: %w", version, keys.sealFloor(), ErrSealTooOld)
+	}
+	return reader(keys, aad, envelope)
+}
+
+// openV1 reads mikroview's version 1 envelope, exactly as before #167:
+// the label alone as associated data. It names no key, so each key is
+// tried, the current one first. It is never current: a write always
+// produces version 2.
+func openV1(keys *Keyring, aad, envelope []byte) ([]byte, bool, error) {
+	if len(envelope) < sealHeaderBytes {
+		return nil, false, errors.New("persist: sealed document is truncated (too short)")
 	}
 	salt := envelope[len(sealMagic)+1 : sealHeaderBytes]
 	rest := envelope[sealHeaderBytes:]
+	var lastErr error
+	for _, key := range keys.all {
+		aead, err := aeadFor(key, salt, sealInfo)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(rest) < aead.NonceSize() {
+			return nil, false, errors.New("persist: not a sealed document (truncated)")
+		}
+		plain, err := aead.Open(nil, rest[:aead.NonceSize()], rest[aead.NonceSize():], aad)
+		if err == nil {
+			return plain, false, nil
+		}
+		lastErr = err
+	}
+	return nil, false, didNotDecrypt(lastErr)
+}
 
-	aead, err := aeadFor(material, salt)
+// openV2 reads a version 2 envelope. The checks run in a fixed order,
+// all before any decryption: algorithm, then key id, then length. So a
+// tampered key id reports ErrUnknownKey, not "did not decrypt".
+func openV2(keys *Keyring, aad, envelope []byte) ([]byte, bool, error) {
+	if len(envelope) < sealV2FixedBytes {
+		return nil, false, errors.New("persist: sealed document is truncated (too short)")
+	}
+	alg := envelope[len(sealMagic)+1]
+	suite, ok := sealSuites[alg]
+	if !ok {
+		return nil, false, fmt.Errorf("persist: unsupported sealed-document algorithm %d: %w", alg, ErrUnsupportedSeal)
+	}
+	// Key ids are public, so a plain comparison (the map lookup) is fine.
+	id := envelope[len(sealMagic)+2 : sealV2FixedBytes]
+	key, ok := keys.byID[string(id)]
+	if !ok {
+		return nil, false, fmt.Errorf("persist: sealed document names key id %x: %w", id, ErrUnknownKey)
+	}
+	header := sealV2FixedBytes + suite.saltBytes
+	if len(envelope) < header {
+		return nil, false, errors.New("persist: sealed document is truncated (too short)")
+	}
+	aead, err := suite.aead(key, envelope[sealV2FixedBytes:header])
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if len(rest) < aead.NonceSize() {
-		return nil, errors.New("persist: not a sealed document (truncated)")
+	if len(envelope) < header+aead.NonceSize()+aead.Overhead() {
+		return nil, false, errors.New("persist: sealed document is truncated (too short)")
 	}
-	nonce := rest[:aead.NonceSize()]
-	ciphertext := rest[aead.NonceSize():]
+	ad := append(append(make([]byte, 0, header+len(aad)), envelope[:header]...), aad...)
+	nonce := envelope[header : header+aead.NonceSize()]
+	plain, err := aead.Open(nil, nonce, envelope[header+aead.NonceSize():], ad)
+	if err != nil {
+		return nil, false, didNotDecrypt(err)
+	}
+	current := alg == sealWriteAlgorithm && string(id) == keys.currentID
+	return plain, current, nil
+}
 
-	plain, err := aead.Open(nil, nonce, ciphertext, aad)
-	if err != nil {
-		// The label (a file's path) is part of what is authenticated
-		// (see aad), so a document that was moved -- a file mounted at
-		// a different path than it was written at, or a document copied
-		// into another store's row -- fails exactly like a wrong key,
-		// and a backup taken at the old path fails the same way. Said
-		// here, because the startup advice that follows ("restore from
-		// a backup") cannot help with that case.
-		return nil, fmt.Errorf("persist: did not decrypt -- wrong key, the document has been altered, or it was moved from the store it was written for: %w", err)
-	}
-	return plain, nil
+// didNotDecrypt is the one error for a document that names no missing
+// key or version and still fails authentication.
+func didNotDecrypt(err error) error {
+	// The label (a file's path) is part of what is authenticated, so a
+	// document that was moved -- a file mounted at a different path
+	// than it was written at, or a document copied into another store's
+	// row -- fails exactly like a wrong key, and a backup taken at the
+	// old path fails the same way. Said here, because the startup
+	// advice that follows ("restore from a backup") cannot help with
+	// that case.
+	return fmt.Errorf("persist: did not decrypt -- wrong key, the document has been altered, or it was moved from the store it was written for: %w", err)
 }

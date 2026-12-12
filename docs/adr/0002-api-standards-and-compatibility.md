@@ -55,6 +55,11 @@ house rule (2026-09-30).
    fields, routes, response fields and stored-document fields are added,
    never renamed or removed, within a major version. Anything to be
    removed is marked deprecated and kept for one minor release first.
+   *Note, 2026-12-11: by owner decision (#168), `Options.AllowPlaintextAtRest`,
+   `SignInHistoryOptions.AllowPlaintextAtRest` and
+   `persist.EncryptOptions.MigratePlaintext` were removed before 1.0
+   without that release. A field kept only to pass apidiff, while
+   doing nothing, was an unnecessary risk.*
 3. **Checked by CI, not by reviewers** (#22): contract tests run every
    route through the OpenAPI document; `apidiff` compares the exported
    Go API against the last tag and fails an incompatible change unless

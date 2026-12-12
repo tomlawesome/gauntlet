@@ -121,14 +121,15 @@ var (
 	ErrNoAdmin = errors.New("gauntlet: this deployment has no admin account")
 	// ErrPlaintextAtRest is returned by OpenStore for a backend that
 	// stores the accounts document in the clear -- one that does not
-	// implement persist.AtRest, or answers false -- unless
-	// Options.AllowPlaintextAtRest says the application accepts that
-	// (#50). The document holds every account's TOTP secret, which
-	// cannot be hashed (totp.go), so a dump or backup of such a
-	// backend carries them all; wrapping the backend in persist.Encrypt
-	// is the fix, and the default is to refuse rather than warn because
-	// a warning is read once and a backup is copied for years.
-	ErrPlaintextAtRest = errors.New("gauntlet: the accounts backend stores the document in the clear, TOTP secrets included -- wrap it in persist.Encrypt, or set Options.AllowPlaintextAtRest to accept that")
+	// implement persist.AtRest, or answers false (#50). The document
+	// holds every account's TOTP secret, which cannot be hashed
+	// (totp.go), so a dump or backup of such a backend carries them
+	// all; and anyone who can write it could put an account of their
+	// own there. Wrapping the backend in persist.Encrypt is the fix.
+	// No option accepts such a backend (#168). OpenSignInHistory and
+	// OpenTokenStore refuse one with errors that match this one under
+	// errors.Is.
+	ErrPlaintextAtRest = errors.New("gauntlet: the accounts backend stores the document in the clear, TOTP secrets included -- wrap it in persist.Encrypt")
 
 	// errNoAdmin is the decode error for an accounts document that holds
 	// accounts but none of them is the admin. See checkAdmins.
@@ -290,15 +291,6 @@ type Options struct {
 	// store's lock, but before OpenStore returns, so it must not depend
 	// on the returned *Store.
 	OnSetupCode SetupCodeHandler
-	// AllowPlaintextAtRest accepts a backend that stores the accounts
-	// document in the clear (see ErrPlaintextAtRest): the application
-	// takes on that the TOTP secrets and passkey public keys are only as
-	// protected as that backend's own access controls and backups are.
-	// Not a key, not a migration switch: persist.Encrypt and its
-	// MigratePlaintext option are the way to stop needing this. Memory
-	// and the encrypting backends need no permission, and a nil backend
-	// stores nothing.
-	AllowPlaintextAtRest bool
 	// OnUnlockCode receives the one-time unlock code (CheckUnlockCode)
 	// that lifts a disabled sign-in on the admin's account when no other
 	// admin can (#44), with the admin's username, whenever a persisted
@@ -715,7 +707,7 @@ var saveTimeout = 5 * time.Second
 // install, silently reopening registration to whoever loads the page
 // next. See persist.Open.
 func OpenStore(b persist.Backend, opts Options) (*Store, error) {
-	if b != nil && !opts.AllowPlaintextAtRest && !protectedAtRest(b) {
+	if b != nil && !protectedAtRest(b) {
 		return nil, ErrPlaintextAtRest
 	}
 	s := &Store{
@@ -768,7 +760,7 @@ func OpenStore(b persist.Backend, opts Options) (*Store, error) {
 // a copy of its storage carries no plaintext. A backend that does not
 // say is taken to store plaintext: the fail-closed reading, since the
 // question is asked before anything is read and the cost of a wrong
-// "yes" is every TOTP secret in a backup.
+// "yes" is every TOTP secret in a backup, or a planted document.
 func protectedAtRest(b persist.Backend) bool {
 	ar, ok := b.(persist.AtRest)
 	return ok && ar.ProtectedAtRest()

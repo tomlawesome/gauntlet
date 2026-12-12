@@ -733,8 +733,8 @@ func TestOpenSignInHistoryRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// A backend that stores plaintext is refused unless the application
-// accepts it; the refusal comes before the backend is read.
+// A backend that stores plaintext is refused before it is read, and
+// the refusal names the sign-in history. No option accepts one (#168).
 func TestOpenSignInHistoryRefusesPlaintextAtRest(t *testing.T) {
 	b := &plaintextBackend{inner: persist.NewMemory()}
 	_, err := OpenSignInHistory(b, SignInHistoryOptions{})
@@ -744,7 +744,6 @@ func TestOpenSignInHistoryRefusesPlaintextAtRest(t *testing.T) {
 	if !strings.Contains(err.Error(), "sign-in history") {
 		t.Errorf("the refusal does not name the sign-in history: %v", err)
 	}
-	openTestHistory(t, b, SignInHistoryOptions{AllowPlaintextAtRest: true})
 }
 
 // Sealed under persist.Encrypt with its own label, the stored bytes

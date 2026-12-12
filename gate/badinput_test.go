@@ -179,6 +179,11 @@ func (b *failAfterNSaves) Save(ctx context.Context, payload []byte, expect int64
 func (b *failAfterNSaves) Close() error     { return b.inner.Close() }
 func (b *failAfterNSaves) Describe() string { return "fail-after-n-saves test backend" }
 
+// ProtectedAtRest: a test backend over persist.Memory has no storage
+// to copy (persist.AtRest), so OpenTokenStore accepts it as it does
+// Memory (#168).
+func (b *failAfterNSaves) ProtectedAtRest() bool { return true }
+
 var errBoom = errBoomType{}
 
 type errBoomType struct{}

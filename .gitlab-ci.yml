@@ -152,7 +152,7 @@ variables:
   # signing key and the GitHub token, and a tag alone follows whatever
   # the registry serves for it. Move the digest with the tag when
   # bumping Go (docker buildx imagetools inspect golang:<tag>).
-  GOLANG_IMAGE: golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
+  GOLANG_IMAGE: golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
   ALPINE_IMAGE: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # Avoids the duplicate branch+MR pipeline birdcage's own `.gate` anchor
@@ -875,7 +875,7 @@ release:gitlab:
 # CI/CD variable, which on CE would reach every job in every protected pipeline: it is a file on the
 # `gauntlet-publish-gate` runner, protected and locked to this project,
 # whose config sets PUBLISH_GATE_SSH_KEY to its path, sets the image-cache
-# addresses the image name below needs, and mounts the private-details
+# addresses the template's image needs, and mounts the private-details
 # rules the template reads (docs/releasing.md step 6,
 # ADR-0007's one secret per runner). A tag pipeline holds this job alone:
 # every other job's rules need a branch, a merge request or a schedule.
