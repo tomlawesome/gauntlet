@@ -1,0 +1,9 @@
+{
+  "name": "gauntlet-browser-checks",
+  "private": true,
+  "description": "CI-only: pins the TypeScript compiler that type-checks passkey.ts (ADR-0023, #179). Nothing here ships.",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

@@ -127,6 +127,12 @@ const (
 	// it is not http on localhost). Browsers run a passkey ceremony only
 	// from a secure context.
 	PasskeyStatusInsecure PasskeyStatus = "insecure"
+	// PasskeyStatusHostRefused: the public URL's host name is one the
+	// WebAuthn library will not take as a relying-party ID -- a single
+	// word such as "nas", a name ending in a dot, or an internationalised
+	// name not written in its xn-- form (#179). gauntlet/passkey's
+	// StatusReason gives the library's reason.
+	PasskeyStatusHostRefused PasskeyStatus = "host-refused"
 )
 
 // PasskeyCeremony runs the two WebAuthn ceremonies -- registration,
@@ -754,7 +760,7 @@ func (s *Store) PasskeyCount(userID string) int {
 // least one passkey, stale ones included. It is for an application's
 // start-up check: mikroview refuses to start when accounts hold passkeys
 // but its relying party is not ready (gauntlet.PasskeyCeremony's Status
-// is unset, ip or insecure), rather than booting with credentials that
+// is unset, ip, insecure or host-refused), rather than booting with credentials that
 // can never complete a login. That decision is the application's;
 // gauntlet/passkey always builds and only reports its status (ADR-0004
 // decision 4). An install with no passkeys starts the same whatever the

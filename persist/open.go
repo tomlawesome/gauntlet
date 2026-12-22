@@ -39,6 +39,10 @@ func (e *StartupError) Error() string {
 	if errors.As(e.Err, &r) && r.RefusesBackend() {
 		return fmt.Sprintf("%v (%s)", e.Err, e.Location)
 	}
+	if way := wayBack(e.Err); way != "" {
+		return fmt.Sprintf("%s (%s) could not be opened: %v -- refusing to start. %s",
+			e.Store, e.Location, e.Err, way)
+	}
 	return fmt.Sprintf(
 		"%s (%s) exists but could not be loaded: %v -- refusing to start with %s in an unknown state. "+
 			"This is NOT a fresh install: restore it from a backup, or deliberately move it aside and "+
@@ -48,6 +52,41 @@ func (e *StartupError) Error() string {
 }
 
 func (e *StartupError) Unwrap() error { return e.Err }
+
+// wayBack is the way back for a cause that restoring a backup or
+// starting fresh would not fix (#174), or "" for any other cause, which
+// keeps the general advice.
+//
+// Anyone who can write the storage can cause each of these without a
+// key (ADR-0022), so a step that accepts the document always carries
+// the condition that makes it safe (#180).
+func wayBack(err error) string {
+	switch {
+	case errors.Is(err, ErrUnknownKey):
+		// A damaged key id reads as an unknown key too (#181).
+		return "If you put this copy here yourself, or still use the key it names, add that key " +
+			"to the keyring as a read-only key, then start again. If you dropped that key to cut " +
+			"off older copies and did not put this copy here, someone has put an older one back: " +
+			"restore a sealed backup made since, and check who can write the storage. If it names " +
+			"none of your keys, the document is damaged: restore a sealed backup."
+	case errors.Is(err, ErrSealTooOld):
+		return "Restore the newer copy unless you know why this one is older. Take the floor off " +
+			"only if you put this copy here yourself, or this install never ran a release that " +
+			"calls Reseal: then start once without the floor, call Reseal, and set the floor " +
+			"again. Otherwise someone else has put an older copy back, and accepting it makes " +
+			"its accounts, passwords and tokens current: do not, and check who can write the storage."
+	case errors.Is(err, errNotSealed):
+		// A sealed document whose first bytes are damaged reads as not
+		// sealed too, so that case comes first.
+		return "The document is not a sealed one, and this build never reads an unencrypted " +
+			"document. If this store has ever been sealed, the document is damaged or has been " +
+			"replaced: restore a sealed backup, and check who can write the storage. Only if this " +
+			"store has never been sealed, and the document is the one your earlier release wrote: " +
+			"open it once with an earlier release that has MigratePlaintext set, which seals it " +
+			"and accepts every account and token in it."
+	}
+	return ""
+}
 
 // Open loads one store's document under gauntlet's fail-closed startup
 // policy, copied from mikroview's internal/persist.Open (#378):

@@ -102,7 +102,13 @@ files (it brings `go4.org/netipx`). For #120 (owner 2026-11-17):
 only, to encode the enrolment QR pattern. For kin-openapi v0.153.0 (owner
 2026-11-20): `go.yaml.in/yaml/v4` v4.0.0 (Apache-2.0, with MIT parts from
 libyaml; the YAML Project's own module, no dependencies), which it brings
-into the contract module's tests only. Anything else goes to the owner first.
+into the contract module's tests only. For #179 (owner answer 41a,
+2026-12-13), CI-only, in `test:browser`: the `node:26-trixie` image,
+pinned by digest as `NODE_IMAGE` in `.gitlab-ci.yml`, and `typescript`
+7.0.2 (Apache-2.0; it brings its own platform compiler packages,
+`@typescript/typescript-<os>-<arch>` 7.0.2, Apache-2.0), pinned in
+`browser/package.json` and `browser/package-lock.json`; neither ships.
+Anything else goes to the owner first.
 A linked module's embedded files and vendored code without its own
 licence need an owner-recorded `go-bundled-assets:` review (#64).
 
@@ -116,6 +122,7 @@ Run them under CI's Go: `export GOTOOLCHAIN=go1.27.5`. Go 1.27.0 and
 gofmt -l .                     # must print nothing
 go build ./... && go vet ./... && go test ./... -race -coverprofile=coverage.out
 (cd gate/contracttest && go vet ./... && golangci-lint run ./... && go test ./... -race)  # own module
+node --test 'browser/*.test.ts' && (cd browser && npm ci && npx tsc -p .)  # as test:browser, Node 26
 python3 scripts/coverage-floor.py coverage.out
 golangci-lint run ./...
 scripts/licence-check.sh

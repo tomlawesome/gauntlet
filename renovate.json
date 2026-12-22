@@ -4,7 +4,7 @@
     "config:recommended"
   ],
   "description": [
-    "Renovate for gauntlet on gitlab.tomlawson.io (ai/gauntlet), copied from orbit's renovate.json and cut down to what gauntlet pins (#63): the Go modules in both go.mod files, the pipeline's images, and the Go tools .gitlab-ci.yml and scripts/ install at fixed versions. It runs once a week from the renovate job in .gitlab-ci.yml, and daily for security fixes only with renovate-security.json added on top; docs/releasing.md has the owner's one-time setup.",
+    "Renovate for gauntlet on gitlab.tomlawson.io (ai/gauntlet), copied from orbit's renovate.json and cut down to what gauntlet pins (#63): the Go modules in both go.mod files, the pipeline's images, the TypeScript compiler browser/package.json pins for test:browser (#179), and the Go tools .gitlab-ci.yml and scripts/ install at fixed versions. It runs once a week from the renovate job in .gitlab-ci.yml, and daily for security fixes only with renovate-security.json added on top; docs/releasing.md has the owner's one-time setup.",
     "Go module versions are looked up from each module's own Git host, never through proxy.golang.org: the renovate job sets GOPROXY=direct, and GOPRIVATE for the owner's own modules. A first lookup through the public proxy records a version permanently, so the global rule is never to let one happen by accident.",
     "Not watched, on purpose: golang.org/x/exp/cmd/apidiff, pinned by pseudo-version in scripts/apidiff.sh (CI-only, approved at that pin, owner 2026-09-30, AGENTS.md). golang.org/x/exp has no releases, only commits, and no manager here can rewrite a Go pseudo-version, so this file names it instead of pretending to cover it. It never ships: it only reads gauntlet's exported API in lint:apidiff. Bump it by hand when lint:apidiff fails to load the module under a new Go release, and look at it in each version's release audit.",
     "The dependency dashboard is off, as on orbit (owner, 2026-09-08): a bot-written issue that never reaches a done state and is stale between runs.",
@@ -34,6 +34,7 @@
   "osvVulnerabilityAlerts": true,
   "enabledManagers": [
     "gomod",
+    "npm",
     "gitlabci",
     "custom.regex"
   ],
@@ -147,12 +148,13 @@
       "enabled": false
     },
     {
-      "description": "Modules AGENTS.md approves at a named version (owner, 2026-09-30 and 2026-10-04). Renovate may offer newer versions of these on purpose -- staleness checking is the point of #63 -- but the approval names a version, so the merge request says what has to move with it.",
+      "description": "Modules AGENTS.md approves at a named version (owner, 2026-09-30 and 2026-10-04), and typescript, the CI-only compiler in browser/package.json (owner answer 41a, #179). Renovate may offer newer versions of these on purpose -- staleness checking is the point of #63 -- but the approval names a version, so the merge request says what has to move with it.",
       "matchPackageNames": [
         "github.com/go-webauthn/webauthn",
         "github.com/getkin/kin-openapi",
         "github.com/oschwald/maxminddb-golang/v2",
-        "github.com/maxmind/mmdbwriter"
+        "github.com/maxmind/mmdbwriter",
+        "typescript"
       ],
       "prBodyNotes": [
         "AGENTS.md (\"Approved third-party modules\") names the version the owner approved for this module. Before merging: update that line, check that any new module this version pulls in is one the owner has approved, and confirm `lint:licences` is green."

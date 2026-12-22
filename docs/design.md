@@ -360,7 +360,7 @@ func (s *Store) List() []User                                              // se
 // ErrPasskeyNameInvalid (#89).
 // The interface gate uses to run passkey registration and sign-in (the ceremony seam, G8, ADR-0004);
 // gauntlet/passkey supplies it:
-type PasskeyStatus string // PasskeyStatusReady "ready", PasskeyStatusUnset "unset", PasskeyStatusIP "ip", PasskeyStatusInsecure "insecure"
+type PasskeyStatus string // PasskeyStatusReady "ready", PasskeyStatusUnset "unset", PasskeyStatusIP "ip", PasskeyStatusInsecure "insecure", PasskeyStatusHostRefused "host-refused"
 type PasskeyCeremony interface {
     Status() PasskeyStatus; RPID() string; Origin() string           // RPID and Origin are "" unless ready
     BeginRegistration(u *User) (options json.RawMessage, sealed string, err error)
@@ -1574,7 +1574,7 @@ it. The data for all of this lives on `User`.
   `gauntlet.PasskeySignIn` beside it). Registration is
   password-gated at begin, as TOTP enrolment is. Birdcage does not wire it
   and does not link it. A missing or unusable public URL is a reported
-  status (`unset`, `ip`, `insecure`), not a startup refusal: the
+  status (`unset`, `ip`, `insecure`, `host-refused`), not a startup refusal: the
   ceremony routes answer 409 and the session body says why; mikroview's
   deployments reached by IP keep starting -- as long as the application
   sets `Config.AdminPasskey` to `AdminPasskeyOptional` there (#82, below).

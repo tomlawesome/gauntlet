@@ -271,7 +271,7 @@ func openSealed(keys *Keyring, aad, payload []byte) (plain []byte, current bool,
 	// The floor is judged on the version byte alone, before any key is
 	// tried (ADR-0022 decision 2).
 	if keys.usable() && int(version) < keys.sealFloor() {
-		return nil, false, fmt.Errorf("persist: sealed document is version %d, and this application accepts version %d or later -- an older copy has been put back, or the store was not re-sealed (Reseal) before the floor was set: %w", version, keys.sealFloor(), ErrSealTooOld)
+		return nil, false, fmt.Errorf("persist: sealed document is version %d, and this application accepts version %d or later -- an older copy has been put back, or the store was not re-sealed before the floor was set; Reseal under this keyring is refused too. Restore the newer copy, unless you put this one here yourself or this install never ran a release that calls Reseal: only then open the store once without the floor, call Reseal, then set the floor again: %w", version, keys.sealFloor(), ErrSealTooOld)
 	}
 	return reader(keys, aad, envelope)
 }

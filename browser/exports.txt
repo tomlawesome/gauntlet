@@ -1,0 +1,13 @@
+createCredential
+creationOptionsFromJSON
+credentialToJSON
+getCredential
+hasAutofill
+hasBuiltInAuthenticator
+isRememberedCredential
+platformKind
+reauthenticateWithPasskey
+registerPasskey
+requestOptionsFromJSON
+signalUnknownCredential
+signInWithPasskey

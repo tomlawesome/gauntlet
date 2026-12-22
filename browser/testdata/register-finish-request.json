@@ -1,0 +1,21 @@
+{
+  "credential": {
+    "id": "yMnKy8zNzs_Q0Q",
+    "rawId": "yMnKy8zNzs_Q0Q",
+    "type": "public-key",
+    "authenticatorAttachment": "platform",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiLV8tX0FBRUNBX3I3X1AzLV96NF9RQSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5jb20ifQ",
+      "attestationObject": "o2NmbXRkbm9uZQ",
+      "transports": [
+        "internal",
+        "hybrid"
+      ]
+    },
+    "clientExtensionResults": {
+      "credProps": {
+        "rk": true
+      }
+    }
+  }
+}

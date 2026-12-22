@@ -4,6 +4,75 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-22
+
+### Added
+
+- `gauntlet.PasskeyStatusHostRefused` (`"host-refused"`): a public URL
+  whose host name the WebAuthn library will not take as a relying-party
+  ID -- one word such as `nas`, a name ending in a dot, or an
+  internationalised name not in its `xn--` form -- is now a passkey
+  status, and the application starts with passkeys off. Before, it made
+  `passkey.New` fail. `RelyingParty.StatusReason` gives the reason in a
+  sentence, the library's own for this status (#179).
+
+### Security
+
+- A `persist.Keyring` never prints its keys. Printed with any `fmt`
+  verb, logged through `log/slog`, or marshalled to JSON, on its own or
+  as a struct field, it shows only the number of keys, such as
+  `Keyring(3 keys)`. Before, `%v` of a keyring printed every key in
+  full (#175).
+
+### Fixed
+
+- `passkey.New` takes the origin and relying-party ID from
+  `PublicURL` in the form a browser sends them: the host in lower case,
+  `:443` on https (and `:80` on http) left out, any other port kept in
+  the origin, the path dropped. A public URL written with capitals or
+  an explicit `:443` used to make every passkey ceremony fail on an
+  origin mismatch (#179).
+- A `persist.StartupError` now gives the way back that fits its cause,
+  not "restore it from a backup" for every one (#174, #180). Each step
+  that would accept the document says when it is safe, because someone
+  who can write the storage can cause the same refusal.
+  - A key not in the keyring (`ErrUnknownKey`): add the key as a
+    read-only key if you put the copy there yourself or still use that
+    key; restore a sealed backup if you dropped the key as a cut-off, or
+    if it is none of yours, because then the document is damaged.
+  - A document below the seal-version floor (`ErrSealTooOld`): restore
+    the newer copy. Only if you put this one there yourself, or the store
+    was never re-sealed, start once without the floor, call `Reseal`,
+    then set the floor again. `ErrSealTooOld`'s own message says the
+    same.
+  - A document that is not sealed: restore a sealed backup, because the
+    document is damaged or replaced. Only if the store was never sealed,
+    open it once with an earlier release that has `MigratePlaintext` set,
+    which seals it.
+
+  Other load and decode failures keep the message they had.
+
+### Browser
+
+- New: `browser/passkey.ts`, the browser half of the passkey routes, one
+  dependency-free TypeScript file that applications copy into their own
+  frontend and must not edit (#179, ADR-0023). It converts the begin
+  routes' options and the browser's credentials to and from JSON (the
+  browser's own helpers where it has them, by hand where not); asks the
+  browser to create or use a passkey and answers `done`, `cancelled`,
+  `already-set-up` or `failed`; detects a built-in authenticator and
+  autofill, giving up after 3 seconds; passes `unknownCredential` to the
+  browser and tells whether a remembered passkey is the one reported;
+  names the platform kind; and runs sign-in, re-authentication and
+  registration through the application's own `send`. Exports, listed in
+  `browser/exports.txt`: `createCredential`, `creationOptionsFromJSON`,
+  `credentialToJSON`, `getCredential`, `hasAutofill`,
+  `hasBuiltInAuthenticator`, `isRememberedCredential`, `platformKind`,
+  `reauthenticateWithPasskey`, `registerPasskey`,
+  `requestOptionsFromJSON`, `signalUnknownCredential`,
+  `signInWithPasskey`. How to copy it, check the copy and use it:
+  `docs/using.md`, "The browser side of the passkey routes".
+
 ## [0.4.10] - 2026-12-11
 
 ### Added

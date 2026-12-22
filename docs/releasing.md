@@ -48,17 +48,23 @@ button exists only in `main`'s pipelines. A version that is on `dev` or
    of lint and test jobs as `dev`'s. Nothing is ever pushed straight to `preview` or `main`.
 
 4. Once `preview`'s pipeline is green, open a merge request from
-   `preview` to `main`. Merging it puts a merge commit on `main`, and
-   `main`'s pipeline for that commit runs every lint and test job once
-   more.
+   `preview` to `main`. Merging it puts a merge commit on `main`.
+   `main`'s pipeline runs no lint or test job: those files already
+   passed on `preview`, and the release button checks that itself
+   (step 5).
 
 5. Click **CI/CD > Pipelines** and open `main`'s pipeline for that
    merge commit -- the newest row whose branch is `main`. Click
-   **release:version**. It can only be pressed once every job in that
-   pipeline's lint and test stages has passed. `dev` and `preview`
-   pipelines have no release button at all.
+   **release:version**. `dev` and `preview` pipelines have no release
+   button at all.
 
-   release:version refuses to cut a tag in four cases:
+   release:version refuses to cut a tag in five cases:
+   - the code was not tested: `main` does not hold exactly the files of
+     a commit whose own `preview` pipeline passed, or GitLab could not
+     be asked (#178). The log names the commit. If that `preview`
+     pipeline is still running, or a job in it failed and passes
+     when retried, press the button again once it is green. Otherwise the
+     change has to go through `preview`
    - the tag already exists -- bump `VERSION` and merge again
    - `VERSION` isn't a plain three-part version, or doesn't sort above
      the newest tag already cut -- fix the `VERSION` file and merge

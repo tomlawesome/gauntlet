@@ -5,6 +5,8 @@
 package passkey
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -111,5 +113,128 @@ func TestNewWritesThePolicyOut(t *testing.T) {
 	}
 	if cfg.AuthenticatorSelection.ResidentKey != "" || cfg.AuthenticatorSelection.RequireResidentKey != nil {
 		t.Errorf("resident-key preference = %q/%v, want unset", cfg.AuthenticatorSelection.ResidentKey, cfg.AuthenticatorSelection.RequireResidentKey)
+	}
+}
+
+// TestNewNormalisesOriginAndRPID (#179): the origin and RP ID are what a
+// browser sends -- host in lower case, a default port dropped, any other
+// port kept, path dropped; the RP ID is the lower-case hostname alone.
+func TestNewNormalisesOriginAndRPID(t *testing.T) {
+	cases := []struct {
+		name, publicURL, wantOrigin, wantRPID string
+	}{
+		{"upper-case host", "https://Notes.Example.com", "https://notes.example.com", "notes.example.com"},
+		{"explicit default https port dropped", "https://notes.example.com:443", "https://notes.example.com", "notes.example.com"},
+		{"other port kept in origin only", "https://notes.example.com:8443", "https://notes.example.com:8443", "notes.example.com"},
+		{"leading-zero default port dropped", "https://notes.example.com:0443", "https://notes.example.com", "notes.example.com"},
+		{"leading-zero other port written plainly", "https://notes.example.com:08443", "https://notes.example.com:8443", "notes.example.com"},
+		{"path dropped", "https://notes.example.com/app/setup", "https://notes.example.com", "notes.example.com"},
+		{"upper-case host, default port and path together", "https://Notes.Example.com:443/x", "https://notes.example.com", "notes.example.com"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rp, err := New(Config{PublicURL: tc.publicURL, DisplayName: testDisplayName})
+			if err != nil {
+				t.Fatalf("New(%q): unexpected error: %v", tc.publicURL, err)
+			}
+			if rp.Status() != gauntlet.PasskeyStatusReady {
+				t.Fatalf("Status = %q, want ready", rp.Status())
+			}
+			if got := rp.Origin(); got != tc.wantOrigin {
+				t.Errorf("Origin = %q, want %q", got, tc.wantOrigin)
+			}
+			if got := rp.RPID(); got != tc.wantRPID {
+				t.Errorf("RPID = %q, want %q", got, tc.wantRPID)
+			}
+			if got := rp.wa.Config.RPOrigins; len(got) != 1 || got[0] != tc.wantOrigin {
+				t.Errorf("webauthn.Config.RPOrigins = %v, want [%q]", got, tc.wantOrigin)
+			}
+			if got := rp.wa.Config.RPID; got != tc.wantRPID {
+				t.Errorf("webauthn.Config.RPID = %q, want %q", got, tc.wantRPID)
+			}
+		})
+	}
+}
+
+// TestNewReportsAHostTheLibraryRefusesAsAStatus (#179): a host name the
+// WebAuthn library will not take as an RP ID (one word, a trailing dot,
+// non-ASCII) is a not-ready status with a reason, never an error, so the
+// application still starts.
+func TestNewReportsAHostTheLibraryRefusesAsAStatus(t *testing.T) {
+	for _, publicURL := range []string{
+		"https://nas",
+		"https://notes.example.com.",
+		"https://bücher.example",
+	} {
+		t.Run(publicURL, func(t *testing.T) {
+			rp, err := New(Config{PublicURL: publicURL, DisplayName: testDisplayName})
+			if err != nil {
+				t.Fatalf("New(%q): unexpected error: %v", publicURL, err)
+			}
+			if rp.Status() != gauntlet.PasskeyStatusHostRefused {
+				t.Fatalf("Status = %q, want %q", rp.Status(), gauntlet.PasskeyStatusHostRefused)
+			}
+			if rp.StatusReason() == "" {
+				t.Error("StatusReason is empty, want the reason the host was refused")
+			}
+			if rp.wa != nil || rp.RPID() != "" || rp.Origin() != "" {
+				t.Errorf("want no library instance and empty RPID/Origin, got wa=%v rpID=%q origin=%q", rp.wa != nil, rp.RPID(), rp.Origin())
+			}
+			u := testUser()
+			if _, _, err := rp.BeginRegistration(u); !errors.Is(err, ErrNotReady) {
+				t.Errorf("BeginRegistration: %v, want ErrNotReady", err)
+			}
+			if _, err := rp.FinishRegistration(u, "", nil); !errors.Is(err, ErrNotReady) {
+				t.Errorf("FinishRegistration: %v, want ErrNotReady", err)
+			}
+			if _, _, err := rp.BeginLogin(u); !errors.Is(err, ErrNotReady) {
+				t.Errorf("BeginLogin: %v, want ErrNotReady", err)
+			}
+			if _, err := rp.FinishLogin(u, "", nil); !errors.Is(err, ErrNotReady) {
+				t.Errorf("FinishLogin: %v, want ErrNotReady", err)
+			}
+			if _, _, err := rp.BeginSignIn(); !errors.Is(err, ErrNotReady) {
+				t.Errorf("BeginSignIn: %v, want ErrNotReady", err)
+			}
+		})
+	}
+}
+
+// Each status that turns passkeys off gives its own cause as the reason,
+// so a log line never sends an operator to the wrong setting (#179).
+func TestStatusReasonNamesTheCause(t *testing.T) {
+	cases := []struct {
+		name       string
+		publicURL  string
+		wantStatus gauntlet.PasskeyStatus
+		want       string // a phrase only this cause's reason holds
+	}{
+		{"unset", "", gauntlet.PasskeyStatusUnset, "no public URL is set"},
+		{"not absolute", "/just/a/path", gauntlet.PasskeyStatusUnset, "not an absolute URL"},
+		{"IP address", "https://192.0.2.10", gauntlet.PasskeyStatusIP, "IP address"},
+		{"not https", "http://notes.example.com", gauntlet.PasskeyStatusInsecure, "not https"},
+		{"host refused", "https://nas", gauntlet.PasskeyStatusHostRefused, `"nas" cannot be a relying-party ID`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rp, err := New(Config{PublicURL: tc.publicURL, DisplayName: testDisplayName})
+			if err != nil {
+				t.Fatalf("New(%q): unexpected error: %v", tc.publicURL, err)
+			}
+			if rp.Status() != tc.wantStatus {
+				t.Fatalf("Status = %q, want %q", rp.Status(), tc.wantStatus)
+			}
+			if got := rp.StatusReason(); !strings.Contains(got, tc.want) {
+				t.Errorf("StatusReason = %q, want it to say %q", got, tc.want)
+			}
+		})
+	}
+
+	rp, err := New(Config{PublicURL: "https://notes.example.com", DisplayName: testDisplayName})
+	if err != nil {
+		t.Fatalf("New: unexpected error: %v", err)
+	}
+	if got := rp.StatusReason(); got != "" {
+		t.Errorf("StatusReason of a ready relying party = %q, want empty", got)
 	}
 }

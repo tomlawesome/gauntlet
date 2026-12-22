@@ -1,0 +1,8 @@
+{
+  "publicKey": {
+    "challenge": "-_-_AAECA_r7_P3-_z4_QA",
+    "timeout": 300000,
+    "rpId": "example.com",
+    "userVerification": "required"
+  }
+}

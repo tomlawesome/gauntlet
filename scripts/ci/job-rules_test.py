@@ -327,7 +327,7 @@ CATCHUP = {"catchup-check", "lint:secrets", "private-details", "lint:flake-check
 PLAIN_MR_DEV = {
     "lint:go", "lint:licences", "lint:vulncheck", "lint:trivy", "lint:shellcheck", "lint:apidiff", "lint:secrets",
     "lint:flake-check", "lint:script-tests", "private-details", "test:go",
-    "test:contract",
+    "test:contract", "test:browser",
 }
 PUSH_DEV = {"lint:secrets", "lint:flake-check", "lint:script-tests", "private-details"}
 
@@ -338,8 +338,12 @@ MR_BATCH = {
     "lint:go", "lint:licences", "lint:vulncheck", "lint:trivy", "lint:shellcheck", "lint:apidiff", "lint:secrets",
     "lint:flake-check", "lint:script-tests", "private-details",
 }
-FULL_GATE = PLAIN_MR_DEV  # lint jobs plus test:go and test:contract
-MAIN_PUSH = FULL_GATE | {"release:gitlab", "release:version"}
+FULL_GATE = PLAIN_MR_DEV  # lint jobs plus test:go, test:contract and test:browser (#179)
+# #178: a push to main carries a tree the preview -> main MR already tested, so
+# it runs no lint or test job; only the release jobs remain, and release:version
+# itself checks that the tree passed (test (x) below).
+RELEASE_JOBS = {"release:gitlab", "release:version"}
+MAIN_PUSH = RELEASE_JOBS
 # #122: promotion MRs (dev -> preview, preview -> main) run the full gate plus
 # the release-readiness check, which runs first.
 PROMOTION = FULL_GATE | {"release_readiness"}
@@ -367,8 +371,14 @@ CASES = [
       "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "batch-b"}, MR_BATCH),
     ("(g) push to preview creates the full gate plus release_readiness (#134)",
      {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "preview"}, PROMOTION),
-    ("(h) push to main creates the full gate plus the release jobs",
+    ("(h) push to main creates the release jobs only, no lint or test job (#178)",
      {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "main"}, MAIN_PUSH),
+    ("(h2) push to batch-a creates no jobs (#178 regression: an MR covers it)",
+     {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "batch-a"}, set()),
+    ("(h3) push to preview still creates the full gate plus release_readiness (#178 regression)",
+     {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "preview"}, FULL_GATE | {"release_readiness"}),
+    ("(h4) push to dev still creates the push-to-dev set (#178 regression)",
+     {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "dev"}, PUSH_DEV),
     ("(i) scheduled pipeline creates no jobs",
      {"CI_PIPELINE_SOURCE": "schedule", "CI_COMMIT_BRANCH": "dev"}, set()),
     ("(j) tag pipeline (v1.0.0) creates no jobs",
@@ -554,6 +564,64 @@ def release_gitlab_lightweight_tag_problems(doc):
     return problems
 
 
+def is_gate_job(doc, name):
+    """A lint or test job: named lint:*/test:*, or private-details, or one that
+    extends .gate, .gate_heavy or .gate_scan (directly or through other jobs)."""
+    if name.startswith(("lint:", "test:")) or name == "private-details":
+        return True
+    def chain(n, seen=()):
+        ext = (doc.get(n) or {}).get("extends") if isinstance(doc.get(n), dict) else None
+        ext = [ext] if isinstance(ext, str) else (ext or [])
+        out = set(ext)
+        for e in ext:
+            if e not in seen:
+                out |= chain(e, seen + (n,))
+        return out
+    return bool(chain(name) & {".gate", ".gate_heavy", ".gate_scan"})
+
+
+MAIN_PUSH_CTX = {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "main"}
+
+
+def main_push_no_gate_problems(doc):
+    """#178: a push to main creates no lint or test job (the tree was tested in
+    the preview -> main merge request)."""
+    made = jobs_created(doc, MAIN_PUSH_CTX)
+    bad = sorted(n for n in made if is_gate_job(doc, n))
+    return ["main push still runs %s" % bad] if bad else []
+
+
+def main_push_release_jobs_problems(doc):
+    """#178: the release jobs still exist in a main push pipeline."""
+    missing = sorted(RELEASE_JOBS - jobs_created(doc, MAIN_PUSH_CTX))
+    return ["main push lacks %s" % missing] if missing else []
+
+
+TESTED_TREE_SCRIPT = "scripts/ci/tested-tree-check.sh"
+
+
+def release_version_tested_tree_problems(doc):
+    """#178: release:version must itself check that the tree on main already
+    passed, since it no longer waits for gate jobs in the main pipeline.
+    Observable shape: an active script line that runs
+    scripts/ci/tested-tree-check.sh as a command (see its shell test for what
+    it must do) and is not neutralised: no `|| true`, `|| :`, `|| exit 0`,
+    `|| echo`, no `if`/`!`/`while`/`until` around it, no trailing `&`."""
+    job = resolve_extends(doc, "release:version")
+    lines = [l.strip() for x in (job.get("script") or []) for l in str(x).splitlines()]
+    lines = [l for l in lines if l and not l.startswith("#")]
+    cmd = r"(?:^|[;&|(]\s*|\s)(?:sh\s+|bash\s+|\./)?" + re.escape(TESTED_TREE_SCRIPT) + r"(?:\s|$|;)"
+    def active(l):
+        if not re.search(cmd, l):
+            return False
+        if re.search(r"\|\|", l) or l.endswith("&") or re.match(r"(if|while|until|!)\b", l):
+            return False
+        return True
+    if any(active(l) for l in lines):
+        return []
+    return ["release:version script has no un-neutralised line running %s" % TESTED_TREE_SCRIPT]
+
+
 def main():
     fails = 0
     try:
@@ -636,6 +704,21 @@ def main():
     else:
         print("FAIL: %s -- %s" % (name, problems))
         fails += 1
+    for name, fn in (
+        ("(v) a push to main runs no lint or test job (#178)", main_push_no_gate_problems),
+        ("(w) a push to main still creates release:version and release:gitlab (#178)", main_push_release_jobs_problems),
+        ("(x) release:version checks the tree on main already passed, failing closed (#178)", release_version_tested_tree_problems),
+    ):
+        try:
+            problems = fn(doc)
+        except Exception as e:
+            problems = ["cannot evaluate: %s" % e]
+        if not problems:
+            print("PASS: " + name)
+            passes += 1
+        else:
+            print("FAIL: %s -- %s" % (name, problems))
+            fails += 1
     print("job-rules_test: %d passed, %d failed" % (passes, fails))
     return 1 if fails else 0
 

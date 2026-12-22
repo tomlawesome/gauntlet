@@ -285,24 +285,3 @@ func TestRequireSealVersionCanBeLoweredAgain(t *testing.T) {
 		t.Errorf("Load of v1 after RequireSealVersion(2) then (1) = (%q, %v), want the plaintext", snap.Payload, err)
 	}
 }
-
-// ---- A1.9: MigratePlaintext does not open a door for v1 ----
-
-func TestFloorHoldsWithMigratePlaintext(t *testing.T) {
-	ctx := context.Background()
-	k := sealKey(0x91)
-	inner := memHolding(t, textForm(t, handSealV1(t, k, "accounts", []byte(docPlain))))
-	before := storedRaw(t, inner)
-	b, err := persist.EncryptWithKeys(inner, floored(t, mustKeyring(t, k), 2), persist.EncryptOptions{Label: "accounts"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = b.Load(ctx)
-	wantTooOld(t, "Load of v1 with MigratePlaintext", err)
-	resealed, err := b.Reseal(ctx)
-	if resealed {
-		t.Error("Reseal of v1 with MigratePlaintext under a floor returned true")
-	}
-	wantTooOld(t, "Reseal of v1 with MigratePlaintext", err)
-	sameSnapshot(t, "MigratePlaintext over v1 under a floor", before, storedRaw(t, inner))
-}

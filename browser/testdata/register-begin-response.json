@@ -1,0 +1,40 @@
+{
+  "publicKey": {
+    "rp": {
+      "name": "Example",
+      "id": "example.com"
+    },
+    "user": {
+      "name": "alice",
+      "displayName": "Alice",
+      "id": "AQIDBAUGBwgJCgsMDQ4PEA"
+    },
+    "challenge": "-_-_AAECA_r7_P3-_z4_QA",
+    "pubKeyCredParams": [
+      {
+        "type": "public-key",
+        "alg": -7
+      },
+      {
+        "type": "public-key",
+        "alg": -257
+      }
+    ],
+    "timeout": 300000,
+    "excludeCredentials": [
+      {
+        "type": "public-key",
+        "id": "__79_Pv6-fg",
+        "transports": [
+          "internal"
+        ]
+      }
+    ],
+    "authenticatorSelection": {
+      "residentKey": "preferred",
+      "requireResidentKey": false,
+      "userVerification": "preferred"
+    },
+    "attestation": "none"
+  }
+}

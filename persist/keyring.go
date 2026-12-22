@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // keyIDInfo is the HKDF info string a key's id is derived under
@@ -134,3 +135,29 @@ func (k *Keyring) sealFloor() int {
 func (k *Keyring) usable() bool { return k != nil && len(k.current) > 0 }
 
 var errNoKeyring = errors.New("persist: no keyring (want one from NewKeyring)")
+
+// String, GoString, Format and MarshalText keep the keys out of every
+// printed, logged or marshalled form of a Keyring (#175): each gives
+// only the number of keys, e.g. "Keyring(3 keys)", whatever the verb.
+// They have value receivers so a Keyring held by value, a struct field
+// included, is covered as well as a *Keyring. MarshalText, not
+// slog.LogValuer, is what slog's text and JSON handlers use: a value
+// LogValue cannot see a nil *Keyring, and slog would log the panic,
+// where fmt and slog print it as "<nil>" and encoding/json as null.
+func (k Keyring) String() string {
+	if len(k.all) == 1 {
+		return "Keyring(1 key)"
+	}
+	return fmt.Sprintf("Keyring(%d keys)", len(k.all))
+}
+
+// GoString implements fmt.GoStringer; see String.
+func (k Keyring) GoString() string { return k.String() }
+
+// Format implements fmt.Formatter, so no verb (%x, %d, %+v ...) reaches
+// the key bytes; see String.
+func (k Keyring) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, k.String()) }
+
+// MarshalText implements encoding.TextMarshaler, used by slog's
+// handlers and encoding/json; see String.
+func (k Keyring) MarshalText() ([]byte, error) { return []byte(k.String()), nil }

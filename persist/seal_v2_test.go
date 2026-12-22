@@ -613,8 +613,22 @@ func TestNewKeyringCopiesItsKeys(t *testing.T) {
 func TestNewKeyringRepeatedKeysAreKeptOnce(t *testing.T) {
 	ctx := context.Background()
 	k, old := sealKey(0x85), sealKey(0x86)
-	if _, err := persist.NewKeyring(k, k); err != nil {
+	same, err := persist.NewKeyring(k, k)
+	if err != nil {
 		t.Fatalf("NewKeyring(K, K): %v", err)
+	}
+	// String prints how many keys the ring holds; a repeat kept twice
+	// would print "Keyring(2 keys)" here.
+	if got := fmt.Sprint(same); got != "Keyring(1 key)" {
+		t.Errorf("NewKeyring(K, K) = %s, want Keyring(1 key)", got)
+	}
+	many, err := persist.NewKeyring(k, k, old, k)
+	if err != nil {
+		t.Fatalf("NewKeyring(K, K, OLD, K): %v", err)
+	}
+	// Kept once each: 2 keys. Kept per repeat it would be "Keyring(4 keys)".
+	if got := fmt.Sprint(many); got != "Keyring(2 keys)" {
+		t.Errorf("NewKeyring(K, K, OLD, K) = %s, want Keyring(2 keys)", got)
 	}
 	ring, err := persist.NewKeyring(k, old, old)
 	if err != nil {

@@ -26,3 +26,7 @@ Issue: #163.
 ## Any job: runner could not reach GitLab to fetch the code (host)
 
 - 2026-12-11 · ddac416 (!196) · pipeline 7180, job 85140, `lint:shellcheck` · `fatal: unable to access ... Could not connect to server` at the source fetch; passed on retry (job 85144).
+
+## lint:script-tests: release-readiness_test.sh fails once under load
+
+- 2026-12-12 · 4490c92 (main, after !205) · pipeline 7298, job 86499, `lint:script-tests` · `scripts/release-readiness_test.sh` failed, then passed all 52 checks when the same job ran it again a minute later to print its output. The runner host was heavily loaded. The failing run's output was thrown away, so the cause is not known; #177 makes the job keep it.

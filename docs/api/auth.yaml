@@ -3,7 +3,7 @@ info:
   title: gauntlet gate HTTP API
   # Always the VERSION file's value; the release merge request bumps
   # both, and gate/contracttest fails if they differ.
-  version: 0.4.10
+  version: 0.4.11
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -3700,8 +3700,8 @@ components:
               description: How many live passkeys the account holds, stale ones included; a first passkey held for its recovery codes to be confirmed is not counted until it is.
             status:
               type: string
-              enum: [ready, unset, ip, insecure]
-              description: Whether passkeys work here, and why not -- `unset` (no usable public URL), `ip` (it is an IP address), `insecure` (not https, and not plain http on localhost).
+              enum: [ready, unset, ip, insecure, host-refused]
+              description: Whether passkeys work here, and why not -- `unset` (no usable public URL), `ip` (it is an IP address), `insecure` (not https, and not plain http on localhost), `host-refused` (a host name the WebAuthn library cannot use as a relying-party ID, such as a one-word name, a trailing dot, or an internationalised name not in `xn--` form).
             origin:
               type: string
               description: Present only when `status` is `ready`.

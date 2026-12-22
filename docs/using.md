@@ -122,7 +122,8 @@ version 2 can be refused for good. Do it in two releases:
 
    A version 1 document is then refused with `persist.ErrSealTooOld`,
    through `persist.Open` inside a `*persist.StartupError`. Nothing is
-   written.
+   written. `Reseal` through this keyring is refused the same way, so
+   to re-seal a version 1 document the floor comes off first.
 
 Never do both in the first release. A version 1 copy put back before
 that restart would be re-sealed and accepted. Pass the literal `2`:
@@ -142,9 +143,14 @@ key offline for a restore you mean.
 
 - A copy sealed under a key you have dropped: add that key back as
   read-only.
-- A copy from before version 2, with the floor set: start once without
-  the floor, call `Reseal`, then set the floor again. If you want this
+- A copy from before version 2, with the floor set: `Reseal` through
+  the floored keyring is refused, so start once without the floor, call
+  `Reseal`, then set the floor again. If you want this
   without a rebuild, make the floor a setting of your own.
+
+These steps are for a copy you put back yourself. One you did not put
+back is refused for a reason: restore the newer copy, and check who can
+write the storage.
 
 ### Password checks
 
@@ -312,7 +318,16 @@ Both are optional, and both answer 404 on their routes until wired:
   ([ADR-0013](adr/0013-sso-group-roles.md)).
 - **Passkeys.** Set `Deps.Passkeys` to a `passkey.RelyingParty`, built
   by `passkey.New` from the application's public URL
-  ([ADR-0004](adr/0004-passkey-ceremony.md)). `Config.PasskeySignIn`
+  ([ADR-0004](adr/0004-passkey-ceremony.md)). Write the public URL
+  as people type it: the host's case, a `:443` on https and any path
+  do not matter, since the origin and relying-party ID are taken in the
+  form a browser sends (lower-case host, default port left out). A
+  public URL passkeys cannot work on is not a startup error: `Status`
+  reports `unset` (none set), `ip` (an IP address), `insecure` (plain
+  http anywhere but `localhost`) or `host-refused` (a one-word host
+  such as `nas`, a name ending in a dot, or an internationalised name
+  not written in its `xn--` form), and `StatusReason` says why in a
+  sentence for the log. `Config.PasskeySignIn`
   then also offers signing in with a passkey alone
   ([ADR-0012](adr/0012-passkey-alone-sign-in.md)). An application that
   never imports `gauntlet/passkey` does not pull in the WebAuthn
@@ -364,6 +379,112 @@ applications on one hostname, on two ports or two paths, or anything on
   names no account any more. Tell that person to remove them from their
   password manager.
 
+### The browser side of the passkey routes
+
+gauntlet ships the browser half of its passkey routes as one file,
+`browser/passkey.ts` ([ADR-0023](adr/0023-browser-half-of-the-passkey-routes.md),
+#179). It has no imports, no framework, no `fetch`, no storage and no
+wording, so it fits any frontend built with TypeScript.
+
+**Copy it, and never edit the copy.** Commit it into your frontend's
+source (for example `frontend/src/lib/passkey.ts`) and bundle it as your
+own code. The gauntlet version in your `go.mod` is its only version: a
+fix lands in gauntlet and reaches you as a re-copy when you bump that
+version. Make your pipeline fail when the copy differs, from the
+directory holding your `go.mod`:
+
+```sh
+cmp "$(go list -m -f '{{.Dir}}' github.com/tomlawesome/gauntlet)/browser/passkey.ts" frontend/src/lib/passkey.ts
+```
+
+Re-copy it with `install`, which also makes the copy writable (the
+module cache's own is read-only):
+
+```sh
+install -m 644 "$(go list -m -f '{{.Dir}}' github.com/tomlawesome/gauntlet)/browser/passkey.ts" frontend/src/lib/passkey.ts
+```
+
+Changes to the file are listed in
+`CHANGELOG.md` under "Browser"; its exports are only ever added within
+a major version (`browser/exports.txt`).
+
+**What each export does.** Every layer can be used alone, so an
+application with its own flow takes only what it needs.
+
+- `creationOptionsFromJSON(body)` and `requestOptionsFromJSON(body)`:
+  turn the body of `passkeys/register/begin` or `login/passkey/begin`
+  into the options `navigator.credentials.create()` or `get()` takes.
+  They use the browser's own `PublicKeyCredential.parse...FromJSON`
+  where it exists and do the same base64url conversion by hand where it
+  does not (older Safari and Firefox). The body is not modified.
+- `credentialToJSON(credential)`: the credential the browser returned,
+  as the W3C JSON the finish routes take; the browser's `toJSON()` where
+  it exists, the same shape by hand where not. A missing `userHandle` is
+  left out, not sent as null.
+- `createCredential(body, { signal })` and
+  `getCredential(body, { signal, autofill })`: convert, ask the browser,
+  and answer a tagged result (below). `autofill: true` asks for
+  conditional mediation, so the passkey is offered in the username
+  field's autofill list; start it when the page loads and abort it with
+  `signal` before starting a modal request.
+- `hasBuiltInAuthenticator()` and `hasAutofill()`: whether the device
+  has a built-in authenticator that verifies the user (Face ID, Touch
+  ID, Windows Hello, a phone's screen lock), and whether the browser
+  can offer passkeys in autofill. A missing method, a rejection or no
+  answer within 3 seconds is `false`, so nothing waits on a browser
+  that never answers.
+- `signalUnknownCredential(unknownCredential)`: pass the
+  `unknownCredential` member of a `401` unchanged (see "Tell the
+  browser to forget a removed passkey" above). It does nothing where the
+  browser lacks the call, and never throws.
+- `isRememberedCredential(remembered, reported)`: true only when the id
+  you remembered is exactly the reported one; empty or missing is never
+  a match. Forget your remembered id only then: a looser test loses a
+  user's working passkey. Store `credential.id` exactly as the browser
+  gives it (base64url, no padding); any other form never matches.
+- `platformKind()`: `iphone`, `ipad`, `mac` or `other`, for your own
+  wording. An iPad asking for desktop sites reports "Macintosh"; its
+  touch points tell it apart.
+- `signInWithPasskey(send, { signal, autofill })`,
+  `reauthenticateWithPasskey(send, { signal, autofill })` and
+  `registerPasskey(send, { password, name, signal })`: the whole flow.
+  Sign-in and re-authentication call `login/passkey/begin`, ask the
+  browser, then send `{ assertion }` to `login/passkey` or
+  `reauthenticate`. Registration sends `{ password }` (left out when not
+  given) to `passkeys/register/begin`, asks the browser, then sends
+  `{ credential, name }` (`name` left out when not given) to
+  `register/finish`. `send(method, path, body)` is your own request
+  function: it sends the body as JSON with your CSRF header and cookies,
+  resolves with the parsed answer and rejects with your own error. An
+  error `send` throws passes through untouched, a `401` carrying
+  `unknownCredential` included; nothing is sent to a finish route
+  unless the browser produced a credential.
+
+**The tagged results.** `createCredential` and `registerPasskey` answer
+one of `{ status: 'done', ... }`, `{ status: 'cancelled' }`,
+`{ status: 'already-set-up' }` or `{ status: 'failed', error }`;
+`getCredential` and the two sign-in flows have no `already-set-up`.
+
+- `done`: `credential` (the JSON) from `createCredential` and
+  `getCredential`; `response` (what `send` resolved with for the finish
+  route) from the flows.
+- `cancelled`: the browser's `NotAllowedError` or `AbortError` -- the
+  sheet was dismissed or timed out, or your signal fired. Not an error:
+  show nothing, or offer the password.
+- `already-set-up`: `InvalidStateError` on create -- the authenticator
+  already holds a passkey for this account, which the options excluded.
+- `failed`: anything else, with the browser's own `error`.
+
+**What the application still owns.** Every screen and all wording,
+including whether to say "Face ID", "Touch ID" or "passkey"; transport,
+CSRF, offline handling and error display, all inside `send`; where the
+remembered passkey id is kept, and when to forget it; the name a new
+passkey is given. Not yet in the file: step-up, and the passkey list,
+rename and delete calls. gauntlet tests the file with Node's test runner
+and fakes for the browser; a real browser is not run here, so your own
+browser tests (for example Playwright with Chromium's virtual
+authenticator) still cover it in your application.
+
 ### Every admin holds a passkey
 
 `Config.AdminPasskey` says whether every admin account must hold a
@@ -379,7 +500,8 @@ accident.
   wherever the application is served over https on a domain name and
   sets `Deps.Passkeys`. `New` refuses to start with it if
   `Deps.Passkeys` is nil, or if the public URL is missing, is an IP
-  address, or uses plain http on any host except `localhost` -- browsers
+  address, uses plain http on any host except `localhost`, or has a host
+  name passkeys refuse (`host-refused`) -- browsers
   cannot make a passkey for any of those, so the block could never
   lift. Plain http on
   `localhost` is accepted, as browsers accept it, for development.

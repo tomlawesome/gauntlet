@@ -73,13 +73,24 @@ func TestKeygenWritesAPairAndNeverOverwrites(t *testing.T) {
 	if !strings.Contains(stdout, "key id ") {
 		t.Fatalf("stdout: %s", stdout)
 	}
+	// The private key is exactly 0600 whatever the umask. The public
+	// key is asked for as 0644 and the caller's umask may narrow it, as
+	// ssh-keygen's does (#176): owner read and write, nothing wider
+	// than 0644.
 	for name, mode := range map[string]os.FileMode{"pwlist-2026.key": 0o600, "pwlist-2026.pub": 0o644} {
 		fi, err := os.Stat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fi.Mode().Perm() != mode {
-			t.Errorf("%s mode %v, want %v", name, fi.Mode().Perm(), mode)
+		got := fi.Mode().Perm()
+		if name == "pwlist-2026.pub" {
+			if got&0o600 != 0o600 || got&^mode != 0 {
+				t.Errorf("%s mode %v, want owner read and write and nothing wider than %v", name, got, mode)
+			}
+			continue
+		}
+		if got != mode {
+			t.Errorf("%s mode %v, want %v", name, got, mode)
 		}
 	}
 	before, _ := os.ReadFile(filepath.Join(dir, "pwlist-2026.key"))

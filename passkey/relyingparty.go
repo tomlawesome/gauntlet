@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -17,11 +19,14 @@ type Config struct {
 	// PublicURL is the address people reach the application on, from
 	// the application's own setting (for example
 	// "https://mikroview.home.lan:8443"). Its hostname becomes the
-	// relying-party ID and scheme://host[:port] the one accepted origin;
-	// a path, query or fragment is dropped. Never derived from a
-	// request's Host header. Empty, not absolute, an IP-address host or
-	// a non-secure scheme is not an error: New succeeds and Status says
-	// why passkeys are off.
+	// relying-party ID and scheme://host[:port] the one accepted origin,
+	// both as a browser sends them: the host in lower case, a default
+	// port (443 for https, 80 for http) dropped, any other port kept in
+	// the origin only; a path, query or fragment is dropped. Never
+	// derived from a request's Host header. Empty, not absolute, an
+	// IP-address host, a non-secure scheme or a host name the WebAuthn
+	// library refuses is not an error: New succeeds and Status says why
+	// passkeys are off.
 	PublicURL string
 	// DisplayName is the product name the browser shows when a passkey
 	// is created. Required.
@@ -34,6 +39,9 @@ type Config struct {
 // unexported (ADR-0004 decision 2).
 type RelyingParty struct {
 	status gauntlet.PasskeyStatus
+	// reason is the WebAuthn library's own words when status is
+	// host-refused; "" otherwise.
+	reason string
 	rpID   string
 	origin string
 	// wa is nil unless status is ready.
@@ -60,12 +68,15 @@ var (
 )
 
 // New builds the relying party for cfg. A missing or unusable
-// PublicURL is not an error -- it is a Status (unset, ip, insecure),
-// because an application reached only by IP address must keep starting,
-// with passkeys off and the reason reported (ADR-0004 decision 4). New
-// returns an error only for an empty DisplayName, or when the WebAuthn
-// library rejects a configuration this function believed well-formed,
-// which would be a bug here rather than a bad setting.
+// PublicURL is not an error -- it is a Status (unset, ip, insecure,
+// host-refused), because an application reached only by IP address, or
+// by a host name the WebAuthn library will not take as a relying-party
+// ID (one word such as "nas", a trailing dot, an internationalised name
+// not written in its xn-- form), must keep starting, with passkeys off
+// and the reason reported (ADR-0004 decision 4; StatusReason). New
+// returns an error only for an empty DisplayName, or when the library
+// rejects a configuration whose host it has already accepted, which
+// would be a bug here rather than a bad setting.
 //
 // Policy is written out rather than left to the library's defaults:
 // user verification preferred for a registration and a second-step login
@@ -89,7 +100,9 @@ func New(cfg Config) (*RelyingParty, error) {
 	if err != nil || !u.IsAbs() || u.Host == "" {
 		return &RelyingParty{status: gauntlet.PasskeyStatusUnset}, nil
 	}
-	hostname := u.Hostname()
+	// The RP ID and origin are compared with what the browser sends,
+	// which writes the host in lower case and leaves a default port out.
+	hostname := strings.ToLower(u.Hostname())
 	if net.ParseIP(hostname) != nil {
 		return &RelyingParty{status: gauntlet.PasskeyStatusIP}, nil
 	}
@@ -100,9 +113,19 @@ func New(cfg Config) (*RelyingParty, error) {
 	if !secure {
 		return &RelyingParty{status: gauntlet.PasskeyStatusInsecure}, nil
 	}
+	// The library's own check, run here so a host it refuses is a
+	// status rather than an error from webauthn.New.
+	if err := protocol.ValidateRPID(hostname); err != nil {
+		return &RelyingParty{status: gauntlet.PasskeyStatusHostRefused, reason: fmt.Sprintf("the public URL's host %q cannot be a relying-party ID: %v", hostname, err)}, nil
+	}
 	// An origin is only ever scheme://host[:port]: a path, query or
 	// fragment on the URL is dropped rather than carried into it.
-	origin := u.Scheme + "://" + u.Host
+	origin := u.Scheme + "://" + hostname
+	// The port is compared as a number, as a browser does, so ":0443"
+	// is the default port too.
+	if port, err := strconv.Atoi(u.Port()); err == nil && port != defaultPort[u.Scheme] {
+		origin += ":" + strconv.Itoa(port)
+	}
 
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:                  hostname,
@@ -119,8 +142,31 @@ func New(cfg Config) (*RelyingParty, error) {
 	return &RelyingParty{status: gauntlet.PasskeyStatusReady, rpID: hostname, origin: origin, wa: wa}, nil
 }
 
+// defaultPort is the port a browser leaves out of an origin.
+var defaultPort = map[string]int{"https": 443, "http": 80}
+
 // Status says whether passkeys work here, and why not when they do not.
 func (rp *RelyingParty) Status() gauntlet.PasskeyStatus { return rp.status }
+
+// StatusReason says, in a sentence fit for a log line, why passkeys
+// are off: for host-refused it carries the WebAuthn library's reason.
+// "" when Status is ready.
+func (rp *RelyingParty) StatusReason() string {
+	switch rp.status {
+	case gauntlet.PasskeyStatusReady:
+		return ""
+	case gauntlet.PasskeyStatusUnset:
+		return "no public URL is set, or it is not an absolute URL"
+	case gauntlet.PasskeyStatusIP:
+		return "the public URL's host is an IP address; browsers make passkeys only for a domain name"
+	case gauntlet.PasskeyStatusInsecure:
+		return "the public URL is not https (nor http on localhost); browsers run passkeys only from a secure context"
+	case gauntlet.PasskeyStatusHostRefused:
+		return rp.reason
+	default:
+		return string(rp.status)
+	}
+}
 
 // RPID is the relying-party ID passkeys are registered under: the
 // public URL's hostname. "" unless Status is ready.

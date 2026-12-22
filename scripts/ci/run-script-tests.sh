@@ -22,6 +22,12 @@ cd "$ROOT" || exit 2
 EXCLUDED="scripts/ci/allowlist-scan_test.sh"
 
 fail=0
+# Each test's output is kept from the one run, so a failure's own output
+# is what the log shows. Running the file again to print it showed a
+# different run: a test that failed once and passed the second time left
+# "FAIL" above a passing log (docs/flakes.md, 2026-12-12).
+out=$(mktemp) || exit 2
+trap 'rm -f "$out"' EXIT
 list=$(find scripts -name '*_test.sh' | LC_ALL=C sort)
 [ -n "$list" ] || { echo "FAIL: no *_test.sh files found"; exit 1; }
 
@@ -32,29 +38,28 @@ for f in $list; do
     "") echo "FAIL $f (no shebang)"; fail=1; continue ;;
   esac
   # shellcheck disable=SC2086
-  if $interp "$f" > /dev/null 2>&1; then
+  if $interp "$f" > "$out" 2>&1; then
     echo "PASS $f"
   else
-    echo "FAIL $f"
-    # Re-run for the log so a failure can be read in the job output.
-    $interp "$f" 2>&1 | tail -n 40 | sed 's/^/    /'
+    echo "FAIL $f (exit $?)"
+    tail -n 40 "$out" | sed 's/^/    /'
     fail=1
   fi
 done
 
-if python3 -I scripts/ci/job-rules_test.py > /dev/null 2>&1; then
+if python3 -I scripts/ci/job-rules_test.py > "$out" 2>&1; then
   echo "PASS scripts/ci/job-rules_test.py"
 else
-  echo "FAIL scripts/ci/job-rules_test.py"
-  python3 -I scripts/ci/job-rules_test.py 2>&1 | tail -n 40 | sed 's/^/    /'
+  echo "FAIL scripts/ci/job-rules_test.py (exit $?)"
+  tail -n 40 "$out" | sed 's/^/    /'
   fail=1
 fi
 
-if python3 -I scripts/ci/renovate-config_test.py > /dev/null 2>&1; then
+if python3 -I scripts/ci/renovate-config_test.py > "$out" 2>&1; then
   echo "PASS scripts/ci/renovate-config_test.py"
 else
-  echo "FAIL scripts/ci/renovate-config_test.py"
-  python3 -I scripts/ci/renovate-config_test.py 2>&1 | tail -n 40 | sed 's/^/    /'
+  echo "FAIL scripts/ci/renovate-config_test.py (exit $?)"
+  tail -n 40 "$out" | sed 's/^/    /'
   fail=1
 fi
 

@@ -17,10 +17,12 @@ The last column gives the job's name in `.gitlab-ci.yml`.
 | Shell script check | `shellcheck` at warning level and above on every `*.sh`, installed from Alpine's signed package repository | `lint:shellcheck` |
 | Secret scan | `gitleaks` | `lint:secrets` |
 | Personal-details scan | The shared check from ai/agent-infra (#111): the owner's surname, real host logins in home paths, private network addresses and AI credit in each commit's added lines, message and identity, from `aee3fd0` on. The rules live on the runner host, not here | `private-details` |
-| HTTP contract | `gate/contracttest` (its own Go module) checks the real behaviour against `docs/api/auth.yaml`, the written description of the web routes | `test:contract` |
+| HTTP contract | `gate/contracttest` (its own Go module) checks the real behaviour against `docs/api/auth.yaml`, the written description of the web routes, and that `browser/testdata/` fits it | `test:contract` |
+| Browser passkey file | `node --test 'browser/*.test.ts'` on `node:26-trixie` (pinned by digest), with hand-written fakes for the browser; then `tsc -p browser` under strict flags, TypeScript 7.0.2 from `browser/package-lock.json` via `npm ci` (CI-only, #179, ADR-0023) | `test:browser` |
 | Go API compatibility | `scripts/apidiff.sh` against the last `v*` tag (its own cases: `scripts/apidiff_test.sh`, run by `lint:script-tests`) | `lint:apidiff` |
 | Publish gate | Not a test: on a protected `v*` tag, scans every file for personal details and secrets and pushes one snapshot commit and tag to GitHub (ai/agent-infra#147); refuses on a finding or an unreviewed binary file (`.publish-reviewed-files`) | `publish-gate` |
 | Common-password list age | `scripts/blocklist-age-check.sh` (its own cases: `scripts/blocklist-age-check_test.sh`, run by `lint:script-tests`) | `release:version` |
+| Released code was tested | `scripts/ci/tested-tree-check.sh`: `main` holds the files whose `preview` pipeline passed (#178; its own cases: `scripts/ci/tested-tree-check_test.sh`, run by `lint:script-tests`) | `release:version` |
 | Scripts' own tests | every `scripts/**/*_test.sh` and `scripts/ci/job-rules_test.py`, via `scripts/ci/run-script-tests.sh` (#123); `allowlist-scan_test.sh` stays a by-hand run on the host | `lint:script-tests` |
 
 There is no frontend, no shipped image and no end-to-end stage here (a

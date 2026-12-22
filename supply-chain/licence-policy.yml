@@ -4,8 +4,11 @@
 # list and then scripts/licence-check-bundled.py against
 # go-bundled-assets: below, in the `lint:licences` job in .gitlab-ci.yml,
 # on every merge request and on push to dev. Shape copied from birdcage's
-# supply-chain/licence-policy.yml; gauntlet has no npm or pip tree, so
-# only the Go key exists here.
+# supply-chain/licence-policy.yml; gauntlet ships no npm or pip tree, so
+# only the Go key exists here. browser/package-lock.json is CI-only and
+# ships nothing: it holds typescript 7.0.2 and its platform compiler
+# packages, all Apache-2.0 (owner answer 41a, #179; AGENTS.md "Approved
+# third-party modules"), and lint:trivy's licence scan reads it.
 #
 # A licence is never added to this list to make one specific package
 # pass. An exception for a package whose licence is genuinely outside

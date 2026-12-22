@@ -16,3 +16,8 @@ __pycache__/
 # CI's Go module and build caches (GOMODCACHE/GOCACHE in .gitlab-ci.yml),
 # in case a job is reproduced locally with the same variables.
 /.gocache/
+
+# The TypeScript compiler test:browser installs with npm ci
+# (browser/package-lock.json), and that job's npm cache.
+/browser/node_modules/
+/.npm/

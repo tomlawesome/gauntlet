@@ -1,0 +1,15 @@
+{
+  "assertion": {
+    "id": "yMnKy8zNzs_Q0Q",
+    "rawId": "yMnKy8zNzs_Q0Q",
+    "type": "public-key",
+    "authenticatorAttachment": "platform",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiLV8tX0FBRUNBX3I3X1AzLV96NF9RQSIsIm9yaWdpbiI6Imh0dHBzOi8vZXhhbXBsZS5jb20ifQ",
+      "authenticatorData": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFAAAAAQ",
+      "signature": "MEUCIQD6-_z9_v8BAgMEBQYHCA",
+      "userHandle": "AQIDBAUGBwgJCgsMDQ4PEA"
+    },
+    "clientExtensionResults": {}
+  }
+}

@@ -371,10 +371,12 @@ func TestVerifyIDTokenRejectsEmptySubject(t *testing.T) {
 // oidc.ClientContext) actually takes effect end to end, not just that the
 // client field gets set -- a provider that never responds to the token
 // request must fail within the configured timeout, not hang the caller
-// indefinitely. The margin is wide (1 s timeout, 10 s give-up) because the
-// same timeout also bounds discovery, which is slow under -race on a loaded
-// runner (#166).
+// indefinitely. The configured 3 s also bounds New's own discovery fetch,
+// which on a loaded runner has taken over 100 ms (#166), and is still well
+// under defaultHTTPTimeout (10 s), so the call returning in between shows
+// the configured value was used, not the default.
 func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
+	const configured = 3 * time.Second
 	fp := testutil.NewFakeProvider(t)
 	fp.NextIDToken = fp.SignRS256(t, fp.DefaultClaims("test-client", "nonce-1")) // never actually reached; just avoids an unrelated t.Fatal-from-goroutine if the hang doesn't block as expected
 	hang := make(chan struct{})
@@ -386,13 +388,14 @@ func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		RedirectURL:  "https://gauntlet.example/api/auth/oidc/callback",
-		HTTPTimeout:  time.Second,
+		HTTPTimeout:  configured,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
 	done := make(chan error, 1)
+	start := time.Now()
 	go func() {
 		_, err := c.Exchange(context.Background(), "any-code", "any-verifier")
 		done <- err
@@ -400,10 +403,17 @@ func TestHTTPTimeoutBoundsAHungProvider(t *testing.T) {
 
 	select {
 	case err := <-done:
+		elapsed := time.Since(start)
 		if err == nil {
 			t.Fatal("Exchange against a hung /token endpoint returned no error")
 		}
-	case <-time.After(10 * time.Second):
+		if elapsed < configured {
+			t.Errorf("Exchange gave up after %v, before the configured %v", elapsed, configured)
+		}
+		if elapsed > 8*time.Second {
+			t.Errorf("Exchange took %v; the configured %v was not applied (default is %v)", elapsed, configured, defaultHTTPTimeout)
+		}
+	case <-time.After(9 * time.Second):
 		t.Fatal("Exchange did not respect HTTPTimeout -- still blocked well past it")
 	}
 }
@@ -447,7 +457,9 @@ func TestHTTPTimeoutBoundsAHungDiscoveryRequest(t *testing.T) {
 // during discovery (VerifyIDToken's own doc comment) -- so this hangs
 // /jwks specifically, only once a token is ready to verify, and checks
 // VerifyIDToken itself respects the timeout rather than New having
-// already forced a fetch.
+// already forced a fetch. The 3 s also bounds New and Exchange, which must
+// succeed first on a loaded runner; giving up at 9 s is still under
+// defaultHTTPTimeout (10 s), so the default would not pass.
 func TestHTTPTimeoutBoundsAHungJWKSFetch(t *testing.T) {
 	fp := testutil.NewFakeProvider(t)
 	c, err := New(context.Background(), Config{
@@ -455,7 +467,7 @@ func TestHTTPTimeoutBoundsAHungJWKSFetch(t *testing.T) {
 		ClientID:     "test-client",
 		ClientSecret: "test-secret",
 		RedirectURL:  "https://gauntlet.example/api/auth/oidc/callback",
-		HTTPTimeout:  100 * time.Millisecond,
+		HTTPTimeout:  3 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -483,7 +495,7 @@ func TestHTTPTimeoutBoundsAHungJWKSFetch(t *testing.T) {
 		if err == nil {
 			t.Fatal("VerifyIDToken against a hung /jwks endpoint returned no error")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(9 * time.Second):
 		t.Fatal("VerifyIDToken did not respect HTTPTimeout -- still blocked well past it")
 	}
 }
