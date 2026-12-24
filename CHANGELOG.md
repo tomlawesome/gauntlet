@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-23
+
+### Security
+
+- A `persist.Keyring` held in an unexported struct field no longer
+  prints its keys. Before, printing that struct with a verb such as
+  `%s` or `%q` wrote every key out (#181).
+
 ## [0.4.11] - 2026-12-22
 
 ### Added

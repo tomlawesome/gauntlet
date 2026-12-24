@@ -287,7 +287,7 @@ func openV1(keys *Keyring, aad, envelope []byte) ([]byte, bool, error) {
 	salt := envelope[len(sealMagic)+1 : sealHeaderBytes]
 	rest := envelope[sealHeaderBytes:]
 	var lastErr error
-	for _, key := range keys.all {
+	for _, key := range keys.keys().all {
 		aead, err := aeadFor(key, salt, sealInfo)
 		if err != nil {
 			return nil, false, err
@@ -318,7 +318,7 @@ func openV2(keys *Keyring, aad, envelope []byte) ([]byte, bool, error) {
 	}
 	// Key ids are public, so a plain comparison (the map lookup) is fine.
 	id := envelope[len(sealMagic)+2 : sealV2FixedBytes]
-	key, ok := keys.byID[string(id)]
+	key, ok := keys.keys().byID[string(id)]
 	if !ok {
 		return nil, false, fmt.Errorf("persist: sealed document names key id %x: %w", id, ErrUnknownKey)
 	}
@@ -339,7 +339,7 @@ func openV2(keys *Keyring, aad, envelope []byte) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, didNotDecrypt(err)
 	}
-	current := alg == sealWriteAlgorithm && string(id) == keys.currentID
+	current := alg == sealWriteAlgorithm && string(id) == keys.keys().currentID
 	return plain, current, nil
 }
 

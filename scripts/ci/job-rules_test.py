@@ -610,7 +610,7 @@ def release_version_tested_tree_problems(doc):
     job = resolve_extends(doc, "release:version")
     lines = [l.strip() for x in (job.get("script") or []) for l in str(x).splitlines()]
     lines = [l for l in lines if l and not l.startswith("#")]
-    cmd = r"(?:^|[;&|(]\s*|\s)(?:sh\s+|bash\s+|\./)?" + re.escape(TESTED_TREE_SCRIPT) + r"(?:\s|$|;)"
+    cmd = r"(?:^|[;&|(]\s*)(?:sh\s+|bash\s+)?(?:\./)?" + re.escape(TESTED_TREE_SCRIPT) + r"(?:\s|$|;)"
     def active(l):
         if not re.search(cmd, l):
             return False

@@ -208,9 +208,9 @@ func (b *Encrypted) seal(payload []byte) ([]byte, error) {
 	var sealed []byte
 	var err error
 	if b.binary {
-		sealed, err = sealDocument(b.keys.current, b.aad, payload)
+		sealed, err = sealDocument(b.keys.keys().current, b.aad, payload)
 	} else {
-		sealed, err = sealText(b.keys.current, b.aad, payload)
+		sealed, err = sealText(b.keys.keys().current, b.aad, payload)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("persist: encrypting %s: %w", b.inner.Describe(), err)

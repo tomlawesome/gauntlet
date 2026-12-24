@@ -123,6 +123,10 @@ func TestKeyringLogsNeverPrintKeys(t *testing.T) {
 		slog.New(slog.NewTextHandler(&text, nil)).Info("msg", slog.Any("ring", v))
 		checkNoKeys(t, name+" slog text", text.String(), keys...)
 		checkNoKeys(t, name+" slog json", js.String(), keys...)
+		// Without MarshalText the output is {}: no key, but no name either.
+		if !strings.Contains(js.String(), "Keyring(") {
+			t.Errorf("%s slog json = %q, want it to contain \"Keyring(\"", name, js.String())
+		}
 	}
 }
 
@@ -135,6 +139,9 @@ func TestKeyringJSONNeverPrintsKeys(t *testing.T) {
 			continue
 		}
 		checkNoKeys(t, name+" json.Marshal", string(b), keys...)
+		if !strings.Contains(string(b), "Keyring(") {
+			t.Errorf("%s json.Marshal = %q, want it to contain \"Keyring(\"", name, b)
+		}
 	}
 }
 

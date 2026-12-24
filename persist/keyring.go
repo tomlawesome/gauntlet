@@ -30,6 +30,20 @@ const (
 // old one read-only; then drop the old one once every store has been
 // re-sealed (Encrypted.Reseal) and no backup sealed under it is wanted.
 type Keyring struct {
+	// held returns the keys. It is a function because fmt prints a
+	// function's address and never what it holds, at any depth and under
+	// any verb (#181). A field holding the keys, even behind a pointer,
+	// can be printed: fmt calls no method on a value in another struct's
+	// unexported field, and for a verb that does not suit a pointer, such
+	// as %s, it prints what the pointer leads to.
+	held func() *heldKeys
+	// floor is the lowest envelope version opened (#169, ADR-0022
+	// decision 2). Zero means 1: nothing this build reads is refused.
+	floor int
+}
+
+// heldKeys is a Keyring's keys. Nothing changes them after NewKeyring.
+type heldKeys struct {
 	current []byte
 	// currentID is current's 8-byte id, as a string.
 	currentID string
@@ -37,9 +51,6 @@ type Keyring struct {
 	all [][]byte
 	// byID maps a key's 8-byte id (as a string) to the key.
 	byID map[string][]byte
-	// floor is the lowest envelope version opened (#169, ADR-0022
-	// decision 2). Zero means 1: nothing this build reads is refused.
-	floor int
 }
 
 // NewKeyring returns a keyring that seals under current and opens under
@@ -48,7 +59,7 @@ type Keyring struct {
 // same key given twice is kept once; two different keys with the same id
 // are refused.
 func NewKeyring(current []byte, readOnly ...[]byte) (*Keyring, error) {
-	k := &Keyring{byID: make(map[string][]byte, 1+len(readOnly))}
+	h := &heldKeys{byID: make(map[string][]byte, 1+len(readOnly))}
 	for _, key := range append([][]byte{current}, readOnly...) {
 		if len(key) < MinKeyBytes {
 			return nil, fmt.Errorf("persist: key material is %d bytes, want at least %d", len(key), MinKeyBytes)
@@ -57,21 +68,21 @@ func NewKeyring(current []byte, readOnly ...[]byte) (*Keyring, error) {
 		if err != nil {
 			return nil, err
 		}
-		if have, ok := k.byID[string(id)]; ok {
+		if have, ok := h.byID[string(id)]; ok {
 			if subtle.ConstantTimeCompare(have, key) == 1 {
 				continue
 			}
 			return nil, fmt.Errorf("persist: two different keys share the key id %x", id)
 		}
 		dup := bytes.Clone(key)
-		if len(k.all) == 0 {
-			k.currentID = string(id)
+		if len(h.all) == 0 {
+			h.currentID = string(id)
 		}
-		k.byID[string(id)] = dup
-		k.all = append(k.all, dup)
+		h.byID[string(id)] = dup
+		h.all = append(h.all, dup)
 	}
-	k.current = k.all[0]
-	return k, nil
+	h.current = h.all[0]
+	return &Keyring{held: func() *heldKeys { return h }}, nil
 }
 
 // KeyID returns the id a version 2 envelope sealed under key carries, as
@@ -115,8 +126,8 @@ func (k *Keyring) RequireSealVersion(min int) (*Keyring, error) {
 	if min < 1 || min > sealWriteVersion {
 		return nil, fmt.Errorf("persist: seal version floor %d is out of range: want 1 to %d", min, sealWriteVersion)
 	}
-	// A shallow copy: the key slices and map are never changed after
-	// NewKeyring, so sharing them is safe.
+	// A shallow copy: the keys are never changed after NewKeyring, so
+	// sharing them is safe.
 	floored := *k
 	floored.floor = min
 	return &floored, nil
@@ -132,7 +143,10 @@ func (k *Keyring) sealFloor() int {
 
 // usable reports whether k was made by NewKeyring: a nil or zero
 // Keyring has no key to seal with.
-func (k *Keyring) usable() bool { return k != nil && len(k.current) > 0 }
+func (k *Keyring) usable() bool { return k != nil && k.held != nil }
+
+// keys returns k's keys. The caller has checked usable.
+func (k *Keyring) keys() *heldKeys { return k.held() }
 
 var errNoKeyring = errors.New("persist: no keyring (want one from NewKeyring)")
 
@@ -143,12 +157,18 @@ var errNoKeyring = errors.New("persist: no keyring (want one from NewKeyring)")
 // included, is covered as well as a *Keyring. MarshalText, not
 // slog.LogValuer, is what slog's text and JSON handlers use: a value
 // LogValue cannot see a nil *Keyring, and slog would log the panic,
-// where fmt and slog print it as "<nil>" and encoding/json as null.
+// where fmt and slog print it as "<nil>" and encoding/json as null. fmt
+// calls none of them on a Keyring in an unexported field; there the
+// function in Keyring.held keeps the keys out (#181).
 func (k Keyring) String() string {
-	if len(k.all) == 1 {
+	n := 0
+	if k.usable() {
+		n = len(k.keys().all)
+	}
+	if n == 1 {
 		return "Keyring(1 key)"
 	}
-	return fmt.Sprintf("Keyring(%d keys)", len(k.all))
+	return fmt.Sprintf("Keyring(%d keys)", n)
 }
 
 // GoString implements fmt.GoStringer; see String.
